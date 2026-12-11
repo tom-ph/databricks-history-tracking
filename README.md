@@ -119,6 +119,8 @@ ALTER TABLE main.staging.orders SET TAGS ('history_tracking' = 'full');
 
 ## Local development
 
+On every push and pull request, [GitHub Actions](.github/workflows/ci.yml) runs two jobs in parallel. One checks formatting, lint and unit tests. The other runs the Spark and Delta Lake tests on Linux with Java 21. Neither job needs a Databricks workspace.
+
 The package requires Python 3.10 or later. The repository pins Python 3.12 for development with `uv`. Run the unit tests and code checks from the repository root.
 
 ```bash
