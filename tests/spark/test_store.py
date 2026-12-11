@@ -4,8 +4,11 @@ from datetime import datetime, timezone
 
 import pytest
 
+from databricks_history_tracking.core.events import event_record
+from databricks_history_tracking.core.runs import track_run
 from databricks_history_tracking.core.schema import (
     ALL_TABLES,
+    COLLECTOR_EVENTS,
     COLLECTOR_RUNS,
     COLLECTOR_STATE,
     SCHEMA_VERSION_PROPERTY,
@@ -33,7 +36,14 @@ def destination(spark, new_schema):
 
 def commit(table_id, version, run_id="r1"):
     return TABLE_COMMITS.record(
-        table_id=table_id, version=version, operation="WRITE", collected_at=NOW, run_id=run_id
+        table_id=table_id,
+        table_catalog="main",
+        table_schema="sales",
+        table_name="orders",
+        version=version,
+        operation="WRITE",
+        collected_at=NOW,
+        run_id=run_id,
     )
 
 
@@ -41,6 +51,8 @@ def state(table_id, last_version, run_id):
     return COLLECTOR_STATE.record(
         table_id=table_id,
         last_version=last_version,
+        last_success_at=NOW,
+        table_name="orders",
         consecutive_failures=0,
         updated_at=NOW,
         run_id=run_id,
@@ -70,9 +82,9 @@ class TestEnsureTables:
 
     def test_rejects_another_schema_version(self, spark, destination):
         name = destination.table(COLLECTOR_STATE).quoted
-        spark.sql(f"ALTER TABLE {name} SET TBLPROPERTIES ('{SCHEMA_VERSION_PROPERTY}' = '2')")
+        spark.sql(f"ALTER TABLE {name} SET TBLPROPERTIES ('{SCHEMA_VERSION_PROPERTY}' = '1')")
 
-        with pytest.raises(SchemaVersionError, match="schema version '2'"):
+        with pytest.raises(SchemaVersionError, match="schema version '1'"):
             ensure_tables(spark, destination)
 
 
@@ -102,13 +114,93 @@ class TestWrite:
             ("b", 5, "r1"),
         ]
 
-    def test_append(self, spark, destination):
-        run = COLLECTOR_RUNS.record(run_id="r1", started_at=NOW, tables_checked=3)
+    def test_failed_reads_keep_last_success_until_recovery(self, spark, destination):
+        write(spark, destination, COLLECTOR_STATE, [state("a", 9, "r1")])
+        [(success,)] = read(spark, destination, COLLECTOR_STATE, "last_success_at")
 
-        write(spark, destination, COLLECTOR_RUNS, [run])
-        write(spark, destination, COLLECTOR_RUNS, [run])
+        def failure(table_id):
+            return COLLECTOR_STATE.record(
+                table_id=table_id,
+                last_error="access denied",
+                consecutive_failures=1,
+                updated_at=NOW,
+                run_id="r2",
+            )
 
-        assert read(spark, destination, COLLECTOR_RUNS, "run_id") == [("r1",), ("r1",)]
+        failures = [failure("a"), failure("b")]
+        write(spark, destination, COLLECTOR_STATE, failures)
+        write(spark, destination, COLLECTOR_STATE, failures)
+        columns = (
+            "table_id",
+            "table_name",
+            "last_version",
+            "last_success_at",
+            "last_error",
+            "consecutive_failures",
+            "run_id",
+        )
+        assert read(spark, destination, COLLECTOR_STATE, *columns) == [
+            ("a", "orders", 9, success, "access denied", 1, "r2"),
+            ("b", None, None, None, "access denied", 1, "r2"),
+        ]
+
+        write(spark, destination, COLLECTOR_STATE, [state("a", 10, "r3")])
+        assert read(spark, destination, COLLECTOR_STATE, *columns)[0] == (
+            "a",
+            "orders",
+            10,
+            success,
+            None,
+            0,
+            "r3",
+        )
+
+    def test_invalid_tag_is_written_once_across_runs(self, spark, destination):
+        for run_id in ("r1", "r2"):
+            record = event_record(
+                event_type="invalid_tag",
+                object_type="SCHEMA",
+                object_name="main.sales",
+                tag_value="Full",
+                detected_at=NOW,
+                run_id=run_id,
+            )
+            write(spark, destination, COLLECTOR_EVENTS, [record])
+
+        assert read(
+            spark, destination, COLLECTOR_EVENTS, "object_type", "tag_value", "table_id", "run_id"
+        ) == [("SCHEMA", "Full", None, "r1")]
+
+    def test_run_has_one_row_from_start_to_finish(self, spark, destination):
+        with track_run(spark, destination, run_id="r1", parallelism=8) as metrics:
+            assert read(spark, destination, COLLECTOR_RUNS, "status", "finished_at") == [
+                ("RUNNING", None)
+            ]
+            metrics.record_failure(history_reads=1)
+
+        stale_start = COLLECTOR_RUNS.record(run_id="r1", started_at=NOW, status="RUNNING")
+        write(spark, destination, COLLECTOR_RUNS, [stale_start])
+        [run] = spark.table(destination.table(COLLECTOR_RUNS).quoted).collect()
+        assert run.status == "PARTIAL"
+        assert run.finished_at >= run.started_at
+        assert run.tables_checked == run.tables_failed == run.history_reads == 1
+        assert run.error_message is None
+        assert run.parallelism == 8
+        assert run.compute_type == "serverless"
+
+    def test_success_and_failure_use_distinct_runs(self, spark, destination):
+        with track_run(spark, destination, run_id="r1", parallelism=4):
+            pass
+        with (
+            pytest.raises(RuntimeError, match="unavailable"),
+            track_run(spark, destination, run_id="r2", parallelism=4),
+        ):
+            raise RuntimeError("unavailable")
+
+        assert read(spark, destination, COLLECTOR_RUNS, "run_id", "status", "error_message") == [
+            ("r1", "SUCCESS", None),
+            ("r2", "FAILED", "RuntimeError: unavailable"),
+        ]
 
     def test_nothing_to_write(self, spark, destination):
         write(spark, destination, TABLE_COMMITS, [])

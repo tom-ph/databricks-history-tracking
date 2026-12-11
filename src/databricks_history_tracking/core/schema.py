@@ -7,13 +7,13 @@ definitions in this module, so column order, types and comments live in one plac
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from typing import Any
 
 from databricks_history_tracking.core.sql import quote, string_literal
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 """Version of the destination tables. Each table stores it in a table property."""
 
 SCHEMA_VERSION_PROPERTY = "history_tracking.schema_version"
@@ -26,7 +26,7 @@ class WriteMode(str, Enum):
     """MERGE on the key: rows whose key exists are skipped, so writes are idempotent."""
 
     UPSERT = "upsert"
-    """MERGE on the key: rows whose key exists replace the existing row."""
+    """MERGE on the key, updating existing rows according to the table's rules."""
 
     APPEND = "append"
     """Plain append."""
@@ -129,9 +129,9 @@ TABLE_IDENTIFIER_COLUMNS = (
         "Unity Catalog ID of the table. It does not change when the table is renamed.",
         nullable=False,
     ),
-    Column("table_catalog", "STRING", "Catalog of the table when it was last read."),
-    Column("table_schema", "STRING", "Schema of the table when it was last read."),
-    Column("table_name", "STRING", "Name of the table when it was last read."),
+    Column("table_catalog", "STRING", "Catalog of the table at collection time."),
+    Column("table_schema", "STRING", "Schema of the table at collection time."),
+    Column("table_name", "STRING", "Name of the table at collection time."),
 )
 
 JOB_FIELDS = ("jobId", "jobName", "jobRunId", "runId", "jobOwnerId", "triggerType")
@@ -172,7 +172,7 @@ TABLE_COMMITS = TableSpec(
     name="table_commits",
     comment="Delta history of the tracked tables: one row per commit.",
     columns=(
-        *TABLE_IDENTIFIER_COLUMNS,
+        *(replace(column, nullable=False) for column in TABLE_IDENTIFIER_COLUMNS),
         *HISTORY_COLUMNS,
         Column("collected_at", "TIMESTAMP", "When the collector read the commit.", nullable=False),
         Column("run_id", "STRING", "Collector run that read the commit.", nullable=False),
@@ -224,7 +224,9 @@ COLLECTOR_EVENTS = TableSpec(
             nullable=False,
         ),
         Column("table_id", "STRING", "Table concerned, if the event concerns a table."),
+        Column("object_type", "STRING", "CATALOG, SCHEMA or TABLE.", nullable=False),
         Column("object_name", "STRING", "Full name of the catalog, schema or table concerned."),
+        Column("tag_value", "STRING", "Original history_tracking value for an invalid tag."),
         Column("first_version", "BIGINT", "First version concerned, if any."),
         Column("last_version", "BIGINT", "Last version concerned, if any."),
         Column("message", "STRING", "Description of the event."),
@@ -241,6 +243,10 @@ COLLECTOR_RUNS = TableSpec(
     columns=(
         Column("run_id", "STRING", "ID of the run.", nullable=False),
         Column("collector_version", "STRING", "Version of the collector."),
+        Column("status", "STRING", "RUNNING, SUCCESS, PARTIAL or FAILED.", nullable=False),
+        Column("error_message", "STRING", "Run-level error if the collector failed."),
+        Column("parallelism", "INT", "Configured number of concurrent table reads."),
+        Column("compute_type", "STRING", "Compute used by the collector, e.g. serverless."),
         Column("started_at", "TIMESTAMP", "When the run started.", nullable=False),
         Column("finished_at", "TIMESTAMP", "When the run finished."),
         Column("tables_checked", "INT", "Tracked tables checked."),
@@ -250,9 +256,10 @@ COLLECTOR_RUNS = TableSpec(
         Column("commits_collected", "BIGINT", "Commits read."),
         Column("gaps_detected", "INT", "Gaps found in the history."),
         Column("history_reads", "BIGINT", "DESCRIBE HISTORY statements run."),
+        Column("max_lag_seconds", "BIGINT", "Longest delay from commit to collection in seconds."),
     ),
     key=("run_id",),
-    write_mode=WriteMode.APPEND,
+    write_mode=WriteMode.UPSERT,
 )
 
 ALL_TABLES = (TABLE_COMMITS, COLLECTOR_STATE, COLLECTOR_EVENTS, COLLECTOR_RUNS)

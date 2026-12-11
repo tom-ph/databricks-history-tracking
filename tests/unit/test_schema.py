@@ -6,7 +6,9 @@ import pytest
 
 from databricks_history_tracking.core.schema import (
     ALL_TABLES,
+    COLLECTOR_RUNS,
     COLLECTOR_STATE,
+    SCHEMA_VERSION,
     SCHEMA_VERSION_PROPERTY,
     TABLE_COMMITS,
     Column,
@@ -40,7 +42,7 @@ class TestTableSpec:
         assert statement.startswith("CREATE TABLE IF NOT EXISTS `c`.`s`.`table_commits` (")
         assert "USING DELTA" in statement
         assert "CLUSTER BY (`table_id`, `timestamp`)" in statement
-        assert f"'{SCHEMA_VERSION_PROPERTY}' = '1'" in statement
+        assert f"'{SCHEMA_VERSION_PROPERTY}' = '{SCHEMA_VERSION}'" in statement
         assert "`version` BIGINT NOT NULL COMMENT" in statement
         assert "`job` STRUCT<`jobId`: STRING, `jobName`: STRING" in statement
         for column in TABLE_COMMITS.column_names:
@@ -75,6 +77,17 @@ class TestTableSpec:
     def test_record_rejects_missing_not_null_values(self):
         with pytest.raises(ValueError, match="NOT NULL"):
             COLLECTOR_STATE.record(table_id="t1")
+
+    @pytest.mark.parametrize("name", ["table_catalog", "table_schema", "table_name"])
+    def test_commits_require_a_complete_name_even_if_state_is_unknown(self, name):
+        assert not TABLE_COMMITS.column(name).nullable
+        assert COLLECTOR_STATE.column(name).nullable
+        assert f"`{name}` STRING NOT NULL" in TABLE_COMMITS.create_statement("t")
+
+    def test_run_requires_status(self):
+        assert COLLECTOR_RUNS.write_mode is WriteMode.UPSERT
+        with pytest.raises(ValueError, match="status"):
+            COLLECTOR_RUNS.record(run_id="r1", started_at=datetime.now(timezone.utc))
 
     @pytest.mark.parametrize(
         ("key", "cluster_by", "message"),

@@ -53,12 +53,33 @@ For example, a run writes versions 101–105 and stops before updating its state
 
 `ensure_tables` creates missing tables and checks the `history_tracking.schema_version` property on each one. The [schema definitions](src/databricks_history_tracking/core/schema.py) list the columns, types and keys.
 
+> **Destination schema version 2.** An existing version 1 table stops initialization. For local testing, use a fresh destination schema. Existing data requires a separate migration.
+
 | Table | Content | Write mode |
 |---|---|---|
-| `table_commits` | History columns, table ID and name, collection time and run ID | Insert new `(table_id, version)` keys |
-| `collector_state` | Last collected version, last success and error details | Upsert by `table_id` |
-| `collector_events` | Gaps, version regressions and invalid tags | Insert new `event_id` keys |
-| `collector_runs` | Run times, table counts, commits, gaps and history reads | Append |
+| `table_commits` | History columns, required table ID and three-part name, collection time and run ID | Insert new `(table_id, version)` keys |
+| `collector_state` | Last collected version, last success and error details | Upsert by `table_id`, preserving the last successful version and time on errors |
+| `collector_events` | Gaps, version regressions and invalid tags, including object type and original tag value | Insert new `event_id` keys |
+| `collector_runs` | Status, start and finish times, errors, counts, maximum lag, parallelism and compute type | Upsert by `run_id` |
+
+### Recording a run
+
+After `ensure_tables`, wrap collection in [`track_run`](src/databricks_history_tracking/core/runs.py) with a fresh `run_id` for each attempt. It writes `RUNNING` before collection and updates the same row when the block exits. A process killed mid-run can leave a `RUNNING` row with no finish time.
+
+The context manager yields a metrics object. Report each table once, after checking any gaps against the destination.
+
+- Use `metrics.record_read(result, collected_at=...)` for a completed read.
+- Use `metrics.record_failure(history_reads=...)` for a handled read error.
+
+The final status reflects the outcome of the block.
+
+- `SUCCESS` means the block finished with no table failures.
+- `PARTIAL` means the block finished with one or more failed tables, including version regressions. Individual errors belong in `collector_state`.
+- `FAILED` means an exception escaped the block. The tracker records `error_message` and re-raises the exception.
+
+The maximum lag is the longest delay in whole seconds between a commit and its collection, including the first load. It stays null when no commit timestamp is available. Run duration is `finished_at - started_at`.
+
+Use [`event_record`](src/databricks_history_tracking/core/events.py) to derive a stable ID from the affected table and version range, or from the tagged object and its original tag value. Replaying a write preserves the first detection time and run ID.
 
 ## Example queries
 
@@ -125,7 +146,7 @@ uv run --group spark pytest tests/spark
 | Version | Scope |
 |---|---|
 | v0.1 | Incremental collector, tag configuration, state and event handling, idempotent MERGE, serverless job |
-| v0.2 | Normalized metrics in `table_commits_normalized`, dashboard, alerts and retention |
+| v0.2 | Choice of serverless compute or a job cluster at deployment, normalized metrics in `table_commits_normalized`, dashboard, alerts and retention |
 | v0.3 | `aggregated` mode with hourly metrics in `table_commits_hourly`, predicate redaction and CLI |
 | v1.0 | Stable data contract, guaranteed migrations |
 

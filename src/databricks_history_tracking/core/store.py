@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any
 
 from databricks_history_tracking.core.schema import (
     ALL_TABLES,
+    COLLECTOR_RUNS,
+    COLLECTOR_STATE,
     SCHEMA_VERSION,
     SCHEMA_VERSION_PROPERTY,
     TABLE_COMMITS,
@@ -98,15 +100,33 @@ def write(
     source.createOrReplaceTempView(view)
     try:
         condition = " AND ".join(f"t.{quote(k)} = s.{quote(k)}" for k in spec.key)
-        when_matched = (
-            "WHEN MATCHED THEN UPDATE SET * " if spec.write_mode is WriteMode.UPSERT else ""
-        )
         spark.sql(
             f"MERGE INTO {target} AS t USING {quote(view)} AS s ON {condition} "
-            f"{when_matched}WHEN NOT MATCHED THEN INSERT *"
+            f"{_when_matched(spec)}WHEN NOT MATCHED THEN INSERT *"
         )
     finally:
         spark.catalog.dropTempView(view)
+
+
+def _when_matched(spec: TableSpec) -> str:
+    if spec.write_mode is WriteMode.INSERT_ONLY:
+        return ""
+    if spec == COLLECTOR_STATE:
+        # A failed read can update diagnostics, never the last successful checkpoint.
+        return (
+            "WHEN MATCHED AND (s.last_error IS NOT NULL OR s.consecutive_failures > 0) "
+            "THEN UPDATE SET "
+            "table_catalog = coalesce(s.table_catalog, t.table_catalog), "
+            "table_schema = coalesce(s.table_schema, t.table_schema), "
+            "table_name = coalesce(s.table_name, t.table_name), "
+            "last_error = s.last_error, consecutive_failures = s.consecutive_failures, "
+            "updated_at = s.updated_at, run_id = s.run_id "
+            "WHEN MATCHED THEN UPDATE SET * "
+        )
+    if spec == COLLECTOR_RUNS:
+        # Replaying a start or a finish must not reopen an already completed run.
+        return "WHEN MATCHED AND t.status = 'RUNNING' AND s.status <> 'RUNNING' THEN UPDATE SET * "
+    return "WHEN MATCHED THEN UPDATE SET * "
 
 
 def _schema_version(spark: SparkSession, name: TableName) -> str | None:
