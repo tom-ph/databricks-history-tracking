@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `read_table_history` checks missing versions against `table_commits` for the same table ID. A retry reports only the gaps that remain after accounting for commits saved before a run stopped.
 - `ensure_tables` creates `table_commits`, `collector_state`, `collector_events` and `collector_runs` in an existing schema. It checks each table's `history_tracking.schema_version` property and stops on an incompatible version.
 - `table_commits` stores the known columns of `DESCRIBE HISTORY` alongside the table ID, name, collection time and run ID. The writer ignores extra history fields and fills missing optional fields with null.
+- `discover_targets` selects Delta tables using `history_tracking` tags on catalogs, schemas and tables. It excludes the collector's own tables, returns deduplicated `invalid_tag` events and reports unresolved Unity Catalog IDs separately.
 
 ### Changed
 

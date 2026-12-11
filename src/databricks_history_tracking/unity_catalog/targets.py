@@ -1,0 +1,201 @@
+"""Find Delta tables to track from Unity Catalog tags and stable table IDs."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Protocol
+
+from databricks_history_tracking.core.events import event_record
+from databricks_history_tracking.core.schema import ALL_TABLES
+from databricks_history_tracking.core.sql import TableName
+from databricks_history_tracking.core.store import Destination
+
+if TYPE_CHECKING:
+    from databricks.sdk.service.catalog import TableInfo
+    from pyspark.sql import SparkSession
+
+
+class TableLister(Protocol):
+    """Subset of WorkspaceClient.tables used during discovery."""
+
+    def list(
+        self,
+        *,
+        catalog_name: str,
+        schema_name: str,
+        max_results: int,
+        omit_columns: bool,
+        omit_properties: bool,
+    ) -> Iterable[TableInfo]: ...
+
+
+class Mode(str, Enum):
+    FULL = "full"
+    DISABLED = "disabled"
+
+
+@dataclass(frozen=True)
+class Target:
+    table_id: str
+    table: TableName
+    mode: Mode
+
+
+@dataclass(frozen=True)
+class Discovery:
+    """Targets, deduplicated collector_events records and failed ID lookups."""
+
+    targets: tuple[Target, ...]
+    events: tuple[tuple[Any, ...], ...]
+    failures: dict[TableName, str]
+
+
+def resolve_tags(tags: Mapping[str, str | None]) -> tuple[Mode, dict[str, str | None]]:
+    """Apply valid tags from catalog to table, returning invalid assignments by scope.
+
+    An absent key means no assignment. An assigned tag with no value is invalid.
+    """
+    mode = Mode.DISABLED
+    invalid = {}
+    for scope in ("CATALOG", "SCHEMA", "TABLE"):
+        if scope in tags:
+            value = tags[scope]
+            try:
+                mode = Mode(value)
+            except ValueError:
+                invalid[scope] = value
+    return mode, invalid
+
+
+def _tagged_tables(
+    spark: SparkSession, information_schema: tuple[str, str]
+) -> Iterator[tuple[TableName, dict[str, str | None]]]:
+    """Read all three assignments in one query, including tags without a value."""
+    catalog, schema = information_schema
+
+    def relation(name: str) -> str:
+        return TableName(catalog, schema, name).quoted
+
+    statement = f"""
+        SELECT t.table_catalog AS table_catalog, t.table_schema AS table_schema,
+               t.table_name AS table_name,
+               ct.tag_name IS NOT NULL AS has_catalog_tag, ct.tag_value AS catalog_tag,
+               st.tag_name IS NOT NULL AS has_schema_tag, st.tag_value AS schema_tag,
+               tt.tag_name IS NOT NULL AS has_table_tag, tt.tag_value AS table_tag
+        FROM {relation("tables")} t
+        LEFT JOIN {relation("catalog_tags")} ct
+          ON ct.catalog_name = t.table_catalog AND ct.tag_name = 'history_tracking'
+        LEFT JOIN {relation("schema_tags")} st
+          ON st.catalog_name = t.table_catalog AND st.schema_name = t.table_schema
+         AND st.tag_name = 'history_tracking'
+        LEFT JOIN {relation("table_tags")} tt
+          ON tt.catalog_name = t.table_catalog AND tt.schema_name = t.table_schema
+         AND tt.table_name = t.table_name AND tt.tag_name = 'history_tracking'
+        WHERE t.data_source_format = 'DELTA'
+          AND (ct.tag_name IS NOT NULL OR st.tag_name IS NOT NULL OR tt.tag_name IS NOT NULL)
+    """
+    for row in spark.sql(statement).toLocalIterator():
+        tags = {}
+        if row.has_catalog_tag:
+            tags["CATALOG"] = row.catalog_tag
+        if row.has_schema_tag:
+            tags["SCHEMA"] = row.schema_tag
+        if row.has_table_tag:
+            tags["TABLE"] = row.table_tag
+        yield TableName(row.table_catalog, row.table_schema, row.table_name), tags
+
+
+def _table_key(table: TableName) -> tuple[str, str, str]:
+    return table.catalog.lower(), table.schema.lower(), table.table.lower()
+
+
+def _lookup_ids(
+    tables: TableLister, names: Iterable[TableName]
+) -> tuple[dict[TableName, str], dict[TableName, str]]:
+    """Consume one paginated SDK iterator per schema and isolate listing errors."""
+    groups: dict[tuple[str, str], dict[str, TableName]] = defaultdict(dict)
+    for table in names:
+        catalog, schema, name = _table_key(table)
+        groups[catalog, schema][name] = table
+
+    ids = {}
+    failures = {}
+    for (catalog, schema), wanted in groups.items():
+        try:
+            listing = tables.list(
+                catalog_name=catalog,
+                schema_name=schema,
+                max_results=0,
+                omit_columns=True,
+                omit_properties=True,
+            )
+            for info in listing:
+                if info.name and info.table_id:
+                    table = wanted.get(info.name.lower())
+                    if table is not None:
+                        ids[table] = info.table_id
+        except Exception as exc:
+            for table in wanted.values():
+                if table not in ids:
+                    failures[table] = f"{type(exc).__name__}: {exc}"
+        else:
+            for table in wanted.values():
+                if table not in ids:
+                    failures[table] = f"No Unity Catalog table ID found for {table}"
+    return ids, failures
+
+
+def discover_targets(
+    spark: SparkSession,
+    destination: Destination,
+    *,
+    tables: TableLister,
+    run_id: str,
+    detected_at: datetime,
+    information_schema: tuple[str, str] = ("system", "information_schema"),
+) -> Discovery:
+    """Resolve tracking before reading history. Pass WorkspaceClient().tables as tables.
+
+    Only enabled tables need an SDK lookup. A table with an unresolved ID is
+    returned in failures so the caller can report it without inventing a key.
+    """
+    excluded = {_table_key(destination.table(spec)) for spec in ALL_TABLES}
+    enabled = {}
+    invalid = {}
+    for table, tags in _tagged_tables(spark, information_schema):
+        if _table_key(table) in excluded:
+            continue
+        mode, errors = resolve_tags(tags)
+        if mode is Mode.FULL:
+            enabled[table] = mode
+        for scope, value in errors.items():
+            name = {
+                "CATALOG": table.catalog,
+                "SCHEMA": f"{table.catalog}.{table.schema}",
+                "TABLE": str(table),
+            }[scope]
+            # Parent tags repeat once per descendant in the SQL result.
+            invalid[scope, name, value] = table if scope == "TABLE" else None
+
+    ids, failures = _lookup_ids(tables, enabled)
+    targets = tuple(
+        Target(ids[table], table, enabled[table]) for table in sorted(ids, key=_table_key)
+    )
+    events = tuple(
+        event_record(
+            event_type="invalid_tag",
+            object_type=scope,
+            object_name=name,
+            table_id=ids.get(table) if table is not None else None,
+            tag_value=value,
+            message="Invalid history_tracking tag. Expected 'full' or 'disabled'.",
+            run_id=run_id,
+            detected_at=detected_at,
+        )
+        for (scope, name, value), table in invalid.items()
+    )
+    return Discovery(targets, events, failures)

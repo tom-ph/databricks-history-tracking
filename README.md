@@ -2,7 +2,7 @@
 
 Keep the Delta commit history of many tables in one place. Query changes across a schema or catalog long after the source logs expire.
 
-> **Pre-alpha · v0.1 in development.** The Python package can read one table incrementally, check for missing versions and write commits to Delta. The scheduled collector, Unity Catalog tag resolution and Databricks deployment bundle are still in development.
+> **Pre-alpha · v0.1 in development.** The Python package can discover tagged Unity Catalog tables, read their history incrementally, check for missing versions and write commits to Delta. The scheduled collector and deployment bundle are still in development.
 
 ## Why
 
@@ -103,19 +103,45 @@ ORDER BY commits DESC
 LIMIT 20;
 ```
 
-## Planned configuration for v0.1
+## Select tables with Unity Catalog tags
 
-The Databricks Asset Bundle will install a scheduled serverless job that runs as a service principal. It will select Delta tables using the `history_tracking` tag in Unity Catalog. Setting tags alone has no effect until the collector is available and deployed.
+[`discover_targets`](src/databricks_history_tracking/unity_catalog/targets.py) selects visible Delta tables using the `history_tracking` tag. The most specific valid assignment wins, in order of table, schema and catalog. Use `full` for one row per commit or `disabled` to skip a table. Without a valid assignment, tracking is off.
 
-The two supported values planned for v0.1 are `full` (one row per commit) and `disabled` (skip the table). The most specific valid tag wins, in order of table, schema and catalog. Without a valid tag, tracking is off.
+Values are case-sensitive. An invalid assignment such as `Full` produces an `invalid_tag` event and leaves inheritance intact. A bad schema tag produces one event even if many tables inherit it. The four collector tables in the configured destination are always excluded, including when tagged directly.
 
-For example, the following configuration will track all tables in `main` except those in `staging`, with one table explicitly enabled again.
+This example enables collection for `main`, excludes `staging` and opts `main.staging.orders` back in.
 
 ```sql
 ALTER CATALOG main SET TAGS ('history_tracking' = 'full');
 ALTER SCHEMA main.staging SET TAGS ('history_tracking' = 'disabled');
 ALTER TABLE main.staging.orders SET TAGS ('history_tracking' = 'full');
 ```
+
+To preview the selection, pass a Spark session and the tables service from the Databricks SDK. Use the same identity for both.
+
+```python
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from databricks.sdk import WorkspaceClient
+
+from databricks_history_tracking.core.store import Destination
+from databricks_history_tracking.unity_catalog.targets import discover_targets
+
+selection = discover_targets(
+    spark,
+    Destination("governance", "history"),
+    tables=WorkspaceClient().tables,
+    run_id=str(uuid4()),
+    detected_at=datetime.now(timezone.utc),
+)
+for target in selection.targets:
+    print(target.table, target.table_id, target.mode.value)
+for table, error in selection.failures.items():
+    print(table, error)
+```
+
+Discovery reads the three tag levels in one SQL query and requests a paginated table listing for each enabled schema. Tables with unresolved IDs appear in `selection.failures` under their qualified names. The caller can write `selection.events` to `collector_events` with the same run ID. Discovery itself reads metadata only.
 
 ## Local development
 
