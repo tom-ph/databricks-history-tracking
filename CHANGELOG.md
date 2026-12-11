@@ -1,0 +1,15 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Incremental reads of Delta history. The reader retries with a larger limit if concurrent writes push older commits out of the result.
+- `read_table_history` checks missing versions against `table_commits` for the same table ID. A retry reports only the gaps that remain after accounting for commits saved before a run stopped.
+- `ensure_tables` creates `table_commits`, `collector_state`, `collector_events` and `collector_runs` in an existing schema. It checks each table's `history_tracking.schema_version` property and stops on an incompatible version.
+- `table_commits` stores the known columns of `DESCRIBE HISTORY` alongside the table ID, name, collection time and run ID. The writer ignores extra history fields and fills missing optional fields with null.
