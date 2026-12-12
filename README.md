@@ -2,7 +2,7 @@
 
 Keep the Delta commit history of many tables in one place. Query changes across a schema or catalog long after the source logs expire.
 
-> **Pre-alpha · v0.1 in development.** You can run the Python collector manually. The deployment bundle, scheduled job and validation on Databricks serverless are still pending.
+> **Pre-alpha · v0.1 in development.** The serverless job and Python collector have passed local checks. Deployment, Unity Catalog permissions and billing attribution still need validation on Databricks.
 
 ## Why
 
@@ -17,7 +17,95 @@ Saving each commit with its table ID makes it possible to ask “What changed in
 | `system.storage.table_metrics_history` | Changes in table storage size |
 | `system.access.audit` | Audit events such as DDL and permission changes |
 
-## Run the collector
+## Deploy the daily serverless job
+
+The [bundle](databricks.yml) builds the wheel and deploys [one job](resources/collector.job.yml) running as a service principal. It checks every tracked table daily at **01:00 Europe/Berlin** on serverless Standard, with one active run at a time. The first run creates the four tables in an existing schema. Use a separate destination for each deployment.
+
+### Prepare access
+
+- **Deployer.** Install [uv](https://docs.astral.sh/uv/) and [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install) 1.17.0 or later. Authenticate to a serverless-enabled workspace. Use an identity that can create jobs, upload the wheel and [run jobs as the service principal](https://docs.databricks.com/aws/en/dev-tools/bundles/run-as). Ensure the service principal can read the uploaded wheel.
+- **Sources.** Start with `USE CATALOG`, `USE SCHEMA` and `SELECT` on the intended source tables for the service principal. Check visibility using the [discovery preview](#select-tables-with-unity-catalog-tags). [Information schema](https://docs.databricks.com/aws/en/sql/language-manual/sql-ref-information-schema) filters results by privilege. Have a tag owner apply the tracking tags. The collector only reads them.
+- **Destination.** Create the destination schema and grant the service principal `USE CATALOG`, `USE SCHEMA` and `CREATE TABLE` there. For existing destination tables, ensure it can also `SELECT` and `MODIFY` them. Check the [schema version](#data-model) before upgrading.
+- **Billing.** Give the deploying identity permission to select the chosen [serverless usage policy](https://docs.databricks.com/aws/en/admin/usage/budget-policies) and check the assignment for the run identity. Only the analyst running the [DBU query](#attribute-serverless-usage) needs access to `system.billing.usage`.
+
+### Configure and deploy
+
+Run `uv sync --locked` from the repository root to install the local bundle tooling. Create `.databricks/bundle/dev/variable-overrides.json` with your own values. This directory is ignored by Git.
+
+```json
+{
+  "service_principal_application_id": "<application-id>",
+  "destination_catalog": "governance",
+  "destination_schema": "history"
+}
+```
+
+[Tag the sources](#select-tables-with-unity-catalog-tags) and check the scope before starting the job. A catalog tagged `full` includes all its visible Delta tables unless overridden. The first load collects their entire retained history.
+
+```bash
+databricks bundle validate --strict -t dev
+databricks bundle deploy -t dev
+databricks bundle run -t dev collector
+```
+
+The last command starts an optional immediate run. The schedule is active on deployment. Set `"pause_status": "PAUSED"` to start with manual runs only. To change the schedule, edit the overrides and redeploy to the same target. For example, `"quartz_cron_expression": "0 0 * * * ?"` runs hourly. Use `timezone_id` for the time zone. More frequent runs check every tracked table more often while preserving the same checkpoints.
+
+The same file accepts [collection settings](#many-small-tables) for `parallelism` (8), `history_batch_size` (16) and `write_batch_size` (10,000).
+
+### Configure tags and cost attribution
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `tracking_tag_name` | `history_tracking` | Unity Catalog key for selecting sources at catalog, schema and table level |
+| `job_tags` | `application=databricks-history-tracking`, `component=collector`, `environment=<target>`, `managed_by=databricks-bundle` | Labels on the Databricks job |
+| `usage_policy_id` | Omitted | Existing serverless usage policy whose tags appear in billing |
+| `require_usage_policy` | `"false"` in `dev`, `"true"` in `prod` | Reject validation and deployment if the policy ID is missing |
+
+Use `.databricks/bundle/prod/variable-overrides.json` and `-t prod` for production. The following example replaces **all** default tag keys and values. Use `"job_tags": {}` to clear the job tags. Keep values as strings and keep sensitive data out of tags.
+
+```json
+{
+  "service_principal_application_id": "<application-id>",
+  "destination_catalog": "governance",
+  "destination_schema": "history_prod",
+  "tracking_tag_name": "corp_history",
+  "usage_policy_id": "<serverless-usage-policy-id>",
+  "job_tags": {
+    "CostCenter": "0042",
+    "Team": "Data Platform",
+    "Stage": "PROD"
+  }
+}
+```
+
+The [deployment code](resources/cost_tags.py) copies the resolved job tags and explicit policy ID into the wheel arguments. The collector needs no Jobs API call to read them. Your administrator manages the policy's billing tags separately. If finance groups spend by `CostCenter`, put that key on the policy too. When the bundle omits a policy ID, Databricks can apply a default policy. The recorded ID stays null in that case.
+
+### Attribute serverless usage
+
+Databricks can emit [several billing records per job run](https://docs.databricks.com/aws/en/admin/system-tables/serverless-billing). This query combines the collector attempts for each job run before joining the [billing records](https://docs.databricks.com/aws/en/admin/system-tables/billing). It includes billing corrections and keeps runs with missing usage visible. Replace `CostCenter` with a tag key from your policy.
+
+```sql
+WITH attempts AS (
+  SELECT workspace_id, job_id, job_run_id, collect_set(run_id) AS collector_run_ids
+  FROM governance.history.collector_runs
+  WHERE job_run_id IS NOT NULL
+  GROUP BY workspace_id, job_id, job_run_id
+), billed AS (
+  SELECT workspace_id, usage_metadata.job_id AS job_id,
+         usage_metadata.job_run_id AS job_run_id,
+         collect_set(custom_tags['CostCenter']) AS cost_centers,
+         sum(usage_quantity) AS dbus
+  FROM system.billing.usage
+  WHERE usage_unit = 'DBU' AND usage_metadata.job_run_id IS NOT NULL
+  GROUP BY workspace_id, usage_metadata.job_id, usage_metadata.job_run_id
+)
+SELECT workspace_id, job_id, job_run_id, collector_run_ids, cost_centers, dbus
+FROM attempts LEFT JOIN billed USING (workspace_id, job_id, job_run_id);
+```
+
+Null DBUs mean no matching usage is available yet. Failures before the first `collector_runs` write must be checked directly in billing by job ID. To estimate list cost, apply the [list price](https://docs.databricks.com/aws/en/admin/system-tables/pricing) for each SKU and usage interval before summing.
+
+## Run the collector manually
 
 Install the package in an environment with a Delta-enabled Spark session and the Databricks SDK. Create the destination schema, [tag the source tables](#select-tables-with-unity-catalog-tags) and use the same identity for Spark and the SDK. Run one collector at a time per destination.
 
@@ -92,18 +180,35 @@ For example, a run writes versions 101–105 and stops before updating its state
 
 `ensure_tables` creates missing tables and checks the `history_tracking.schema_version` property on each one. The [schema definitions](src/databricks_history_tracking/core/schema.py) list the columns, types and keys.
 
-> **Destination schema version 2.** An existing version 1 table stops initialization. For local testing, use a fresh destination schema. Existing data requires a separate migration.
+> **Destination schema version 3.** Initialization stops on earlier versions. Use a fresh schema or [upgrade version 2](#upgrade-from-schema-version-2). Version 1 needs a separate migration.
 
 | Table | Content | Write mode |
 |---|---|---|
 | `table_commits` | History columns, required table ID and three-part name, collection time and run ID | Insert new `(table_id, version)` keys |
 | `collector_state` | Last collected version, last success and error details | Upsert by `table_id`, preserving the last successful version and time on errors |
 | `collector_events` | Gaps, version regressions and invalid tags, including object type and original tag value | Insert new `event_id` keys |
-| `collector_runs` | Status, start and finish times, errors, counts, maximum lag, parallelism and compute type | Upsert by `run_id` |
+| `collector_runs` | Status, times, errors, counts, maximum lag, parallelism, compute type, job identifiers, policy ID and job tags | Upsert by `run_id` |
+
+### Upgrade from schema version 2
+
+Pause collection and wait for active runs to finish. Verify all four tables have version 2. As the destination owner, adjust the names below and run the statements once. Existing rows keep null job metadata. Resume with the new wheel after all four properties are updated.
+
+```sql
+ALTER TABLE governance.history.collector_runs ADD COLUMNS (
+  workspace_id STRING, job_id STRING, job_run_id STRING,
+  usage_policy_id STRING, job_tags MAP<STRING, STRING>
+);
+ALTER TABLE governance.history.table_commits SET TBLPROPERTIES ('history_tracking.schema_version' = '3');
+ALTER TABLE governance.history.collector_state SET TBLPROPERTIES ('history_tracking.schema_version' = '3');
+ALTER TABLE governance.history.collector_events SET TBLPROPERTIES ('history_tracking.schema_version' = '3');
+ALTER TABLE governance.history.collector_runs SET TBLPROPERTIES ('history_tracking.schema_version' = '3');
+```
 
 ### Recording a run
 
 `run_collector` uses [`track_run`](src/databricks_history_tracking/core/runs.py) automatically with a fresh `run_id` for each attempt. It writes `RUNNING` before collection and updates the same row when the block exits. A process killed mid-run can leave a `RUNNING` row with no finish time.
+
+The job passes [Databricks identifiers](https://docs.databricks.com/aws/en/jobs/dynamic-value-references) as strings. Retries can share `workspace_id`, `job_id` and `job_run_id`. Each attempt records the deployment snapshot of `job_tags` and the explicit `usage_policy_id`. All five fields are null for manual Python calls without `job_context`.
 
 If you use the context manager directly, it yields a metrics object. Report each table once, after checking any gaps against the destination.
 
@@ -113,7 +218,7 @@ If you use the context manager directly, it yields a metrics object. Report each
 The final status reflects the outcome of the block.
 
 - `SUCCESS` means the block finished with no table failures.
-- `PARTIAL` means the block finished with one or more failed tables, including version regressions. The collector saves individual errors in `collector_state` when the table ID is available.
+- `PARTIAL` means the block finished with one or more failed tables, including version regressions. The job still succeeds. The collector saves individual errors in `collector_state` when the table ID is available.
 - `FAILED` means an exception escaped the block. The tracker records `error_message` and re-raises the exception.
 
 The maximum lag is the longest delay in whole seconds between a commit and its collection, including the first load. It stays null when no commit timestamp is available. Run duration is `finished_at - started_at`.
@@ -144,7 +249,7 @@ LIMIT 20;
 
 ## Select tables with Unity Catalog tags
 
-[`discover_targets`](src/databricks_history_tracking/unity_catalog/targets.py) selects visible Delta tables using the `history_tracking` tag. The most specific valid assignment wins, in order of table, schema and catalog. Use `full` for one row per commit or `disabled` to skip a table. Without a valid assignment, tracking is off.
+[`discover_targets`](src/databricks_history_tracking/unity_catalog/targets.py) selects visible Delta tables using the `history_tracking` tag by default. To use another key, set `tracking_tag_name` in the bundle or pass it to `run_collector` and `discover_targets`. The most specific valid assignment wins, in order of table, schema and catalog. Use `full` for one row per commit or `disabled` to skip a table. Without a valid assignment, tracking is off.
 
 Values are case-sensitive. An invalid assignment such as `Full` produces an `invalid_tag` event and leaves inheritance intact. A bad schema tag produces one event even if many tables inherit it. The four collector tables in the configured destination are always excluded, including when tagged directly.
 
@@ -184,7 +289,7 @@ Discovery reads the three tag levels in one SQL query and requests a paginated t
 
 ## Local development
 
-On every push and pull request, [GitHub Actions](.github/workflows/ci.yml) runs two jobs in parallel. One checks formatting, lint and unit tests. The other runs the Spark and Delta Lake tests on Linux with Java 21. Neither job needs a Databricks workspace.
+On every push and pull request, [GitHub Actions](.github/workflows/ci.yml) runs two jobs in parallel. One checks formatting, lint, unit tests, the built wheel and bundle configuration. The other runs the Spark and Delta Lake tests on Linux with Java 21. Neither job needs a Databricks workspace.
 
 The package requires Python 3.10 or later. The repository pins Python 3.12 for development with `uv`. Run the unit tests and code checks from the repository root.
 
@@ -193,6 +298,12 @@ uv sync --locked
 uv run pytest tests/unit
 uv run ruff check
 uv run ruff format --check
+```
+
+To check the wheel entry point, schedules, policy requirement and tag overrides, install the Databricks CLI and run the offline bundle tests. They build a fresh wheel in a temporary directory and use a local HTTP server.
+
+```bash
+uv run pytest tests/bundle
 ```
 
 The integration tests use local Spark and Delta Lake. Use a JDK 17 or 21 on Linux or WSL. The first run downloads the Delta JARs from Maven Central.
@@ -216,16 +327,10 @@ The [Databricks benchmark suite](scripts/benchmark/README.md) lives in `scripts/
 
 | Version | Scope |
 |---|---|
-| v0.1 | Incremental collector, tag configuration, state and event handling, idempotent MERGE, [daily serverless job](#planned-collection-schedule) |
-| v0.2 | Choice of serverless compute or a job cluster at deployment, normalized metrics in `table_commits_normalized`, dashboard, alerts, [optional row expiry and liquid clustering](#planned-history-storage-options) |
+| v0.1 | Incremental collector, tag configuration, state and event handling, idempotent MERGE, [daily serverless job](#deploy-the-daily-serverless-job) |
+| v0.2 | Choice of serverless compute or a job cluster with configurable cluster tags, normalized metrics in `table_commits_normalized`, dashboard, alerts, [optional row expiry and liquid clustering](#planned-history-storage-options) |
 | v0.3 | `aggregated` mode with hourly metrics in `table_commits_hourly`, predicate redaction and CLI |
 | v1.0 | Stable data contract, guaranteed migrations |
-
-### Planned collection schedule
-
-The v0.1 serverless job will run **once a day at 01:00** in the job's configured time zone by default. Each run will check every tracked table. After the first load, the collector saves only commits newer than each table's checkpoint.
-
-The bundle will let you configure the schedule and time zone. A daily run suits historical analysis. If you need to spot unusual changes sooner, you can schedule hourly runs at the cost of checking every tracked table more often.
 
 ### Planned history storage options
 

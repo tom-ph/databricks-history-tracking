@@ -9,9 +9,9 @@ from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any, Protocol
 
-from databricks_history_tracking.core.events import event_record
+from databricks_history_tracking.core.events import DEFAULT_TRACKING_TAG, event_record
 from databricks_history_tracking.core.schema import ALL_TABLES
-from databricks_history_tracking.core.sql import TableName
+from databricks_history_tracking.core.sql import TableName, string_literal
 from databricks_history_tracking.core.store import Destination
 
 if TYPE_CHECKING:
@@ -72,10 +72,11 @@ def resolve_tags(tags: Mapping[str, str | None]) -> tuple[Mode, dict[str, str | 
 
 
 def _tagged_tables(
-    spark: SparkSession, information_schema: tuple[str, str]
+    spark: SparkSession, information_schema: tuple[str, str], tracking_tag_name: str
 ) -> Iterator[tuple[TableName, dict[str, str | None]]]:
     """Read all three assignments in one query, including tags without a value."""
     catalog, schema = information_schema
+    tag = string_literal(tracking_tag_name)
 
     def relation(name: str) -> str:
         return TableName(catalog, schema, name).quoted
@@ -88,13 +89,13 @@ def _tagged_tables(
                tt.tag_name IS NOT NULL AS has_table_tag, tt.tag_value AS table_tag
         FROM {relation("tables")} t
         LEFT JOIN {relation("catalog_tags")} ct
-          ON ct.catalog_name = t.table_catalog AND ct.tag_name = 'history_tracking'
+          ON ct.catalog_name = t.table_catalog AND ct.tag_name = {tag}
         LEFT JOIN {relation("schema_tags")} st
           ON st.catalog_name = t.table_catalog AND st.schema_name = t.table_schema
-         AND st.tag_name = 'history_tracking'
+         AND st.tag_name = {tag}
         LEFT JOIN {relation("table_tags")} tt
           ON tt.catalog_name = t.table_catalog AND tt.schema_name = t.table_schema
-         AND tt.table_name = t.table_name AND tt.tag_name = 'history_tracking'
+         AND tt.table_name = t.table_name AND tt.tag_name = {tag}
         WHERE t.data_source_format = 'DELTA'
           AND (ct.tag_name IS NOT NULL OR st.tag_name IS NOT NULL OR tt.tag_name IS NOT NULL)
     """
@@ -156,6 +157,7 @@ def discover_targets(
     tables: TableLister,
     run_id: str,
     detected_at: datetime,
+    tracking_tag_name: str = DEFAULT_TRACKING_TAG,
     information_schema: tuple[str, str] = ("system", "information_schema"),
 ) -> Discovery:
     """Resolve tracking before reading history. Pass WorkspaceClient().tables as tables.
@@ -163,10 +165,12 @@ def discover_targets(
     Only enabled tables need an SDK lookup. A table with an unresolved ID is
     returned in failures so the caller can report it without inventing a key.
     """
+    if not tracking_tag_name.strip():
+        raise ValueError("tracking_tag_name must not be blank")
     excluded = {_table_key(destination.table(spec)) for spec in ALL_TABLES}
     enabled = {}
     invalid = {}
-    for table, tags in _tagged_tables(spark, information_schema):
+    for table, tags in _tagged_tables(spark, information_schema, tracking_tag_name):
         if _table_key(table) in excluded:
             continue
         mode, errors = resolve_tags(tags)
@@ -192,7 +196,8 @@ def discover_targets(
             object_name=name,
             table_id=ids.get(table) if table is not None else None,
             tag_value=value,
-            message="Invalid history_tracking tag. Expected 'full' or 'disabled'.",
+            tag_name=tracking_tag_name,
+            message=f"Invalid {tracking_tag_name} tag. Expected 'full' or 'disabled'.",
             run_id=run_id,
             detected_at=detected_at,
         )

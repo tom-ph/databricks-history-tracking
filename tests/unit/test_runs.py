@@ -62,6 +62,8 @@ def test_run_preserves_start_and_saves_metrics_on_success(monkeypatch):
     assert finish["tables_checked"] == 1
     assert finish["status"] == "SUCCESS"
     assert finish["max_lag_seconds"] == 42
+    for field in ("job_id", "job_run_id", "workspace_id", "usage_policy_id", "job_tags"):
+        assert start[field] is finish[field] is None
 
 
 def test_reporting_failure_does_not_mask_original_exception(monkeypatch):

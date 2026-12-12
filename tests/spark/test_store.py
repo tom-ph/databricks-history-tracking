@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 import pytest
 
 from databricks_history_tracking.core.events import event_record
-from databricks_history_tracking.core.runs import track_run
+from databricks_history_tracking.core.runs import JobContext, track_run
 from databricks_history_tracking.core.schema import (
     ALL_TABLES,
     COLLECTOR_EVENTS,
@@ -80,11 +80,14 @@ class TestEnsureTables:
     def test_can_run_again(self, spark, destination):
         ensure_tables(spark, destination)
 
-    def test_rejects_another_schema_version(self, spark, destination):
+    @pytest.mark.parametrize("version", ["1", "2"])
+    def test_rejects_another_schema_version(self, spark, destination, version):
         name = destination.table(COLLECTOR_STATE).quoted
-        spark.sql(f"ALTER TABLE {name} SET TBLPROPERTIES ('{SCHEMA_VERSION_PROPERTY}' = '1')")
+        spark.sql(
+            f"ALTER TABLE {name} SET TBLPROPERTIES ('{SCHEMA_VERSION_PROPERTY}' = '{version}')"
+        )
 
-        with pytest.raises(SchemaVersionError, match="schema version '1'"):
+        with pytest.raises(SchemaVersionError, match=f"schema version '{version}'"):
             ensure_tables(spark, destination)
 
 
@@ -172,10 +175,11 @@ class TestWrite:
         ) == [("SCHEMA", "Full", None, "r1")]
 
     def test_run_has_one_row_from_start_to_finish(self, spark, destination):
-        with track_run(spark, destination, run_id="r1", parallelism=8) as metrics:
-            assert read(spark, destination, COLLECTOR_RUNS, "status", "finished_at") == [
-                ("RUNNING", None)
-            ]
+        job = JobContext("123", "45", "67", {"CostCenter": "42"}, "policy")
+        with track_run(spark, destination, run_id="r1", parallelism=8, job_context=job) as metrics:
+            assert read(
+                spark, destination, COLLECTOR_RUNS, "status", "finished_at", "job_tags"
+            ) == [("RUNNING", None, job.job_tags)]
             metrics.record_failure(history_reads=1)
 
         stale_start = COLLECTOR_RUNS.record(run_id="r1", started_at=NOW, status="RUNNING")
@@ -187,6 +191,9 @@ class TestWrite:
         assert run.error_message is None
         assert run.parallelism == 8
         assert run.compute_type == "serverless"
+        assert (run.workspace_id, run.job_id, run.job_run_id) == ("123", "45", "67")
+        assert run.job_tags == job.job_tags
+        assert run.usage_policy_id == "policy"
 
     def test_success_and_failure_use_distinct_runs(self, spark, destination):
         with track_run(spark, destination, run_id="r1", parallelism=4):

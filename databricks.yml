@@ -1,0 +1,68 @@
+bundle:
+  name: databricks-history-tracking
+  databricks_cli_version: ">= 1.17.0"
+
+include:
+  - resources/collector.job.yml
+
+python:
+  venv_path: .venv
+  mutators:
+    - resources.cost_tags:configure_collector
+
+artifacts:
+  collector:
+    type: whl
+    path: .
+    build: uv build --wheel
+    dynamic_version: true
+
+# Sync the docs only. The wheel is uploaded separately as a job dependency.
+sync:
+  exclude:
+    - "**"
+    - "!README.md"
+    - "!LICENSE"
+
+variables:
+  service_principal_application_id:
+    description: Application ID of the collector's run-as service principal.
+  destination_catalog:
+    description: Unity Catalog catalog for the four destination tables.
+  destination_schema:
+    description: Existing destination schema.
+  tracking_tag_name:
+    default: history_tracking
+  parallelism:
+    default: 8
+  history_batch_size:
+    default: 16
+  write_batch_size:
+    default: 10000
+  quartz_cron_expression:
+    default: "0 0 1 * * ?"
+  timezone_id:
+    default: Europe/Berlin
+  pause_status:
+    default: UNPAUSED
+  job_tags:
+    description: Complete job tag map. Supply an empty map to clear the defaults.
+    type: complex
+    default:
+      application: databricks-history-tracking
+      component: collector
+      environment: ${bundle.target}
+      managed_by: databricks-bundle
+  usage_policy_id:
+    description: ID of an existing serverless usage policy. Leave empty for workspace defaults.
+    default: ""
+  require_usage_policy:
+    description: Reject a deployment without an explicit usage policy.
+    default: "false"
+
+targets:
+  dev:
+    default: true
+  prod:
+    variables:
+      require_usage_policy: "true"

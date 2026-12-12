@@ -18,6 +18,17 @@ if TYPE_CHECKING:
     from pyspark.sql import SparkSession
 
 
+@dataclass(frozen=True)
+class JobContext:
+    """Databricks job identifiers and deployment settings for one attempt."""
+
+    workspace_id: str
+    job_id: str
+    job_run_id: str
+    job_tags: dict[str, str]
+    usage_policy_id: str | None = None
+
+
 @dataclass
 class RunMetrics:
     """Accumulate each table's result once, as the collector receives it."""
@@ -70,6 +81,7 @@ def track_run(
     run_id: str,
     parallelism: int,
     compute_type: str = "serverless",
+    job_context: JobContext | None = None,
 ) -> Iterator[RunMetrics]:
     """Track one attempt after ensure_tables. Use a fresh run_id for each attempt.
 
@@ -79,6 +91,7 @@ def track_run(
     metrics = RunMetrics()
     started_at = datetime.now(timezone.utc)
     collector_version = version("databricks-history-tracking")
+    job_fields = asdict(job_context) if job_context is not None else {}
 
     def save(status: str, error_message: str | None = None) -> None:
         running = status == "RUNNING"
@@ -92,6 +105,7 @@ def track_run(
             status=status,
             error_message=error_message,
             tables_checked=None if running else metrics.tables_checked,
+            **job_fields,
             **({} if running else asdict(metrics)),
         )
         write(spark, destination, COLLECTOR_RUNS, [row])

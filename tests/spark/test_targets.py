@@ -53,6 +53,7 @@ def information_schema(spark, new_schema):
         [
             ("main", TAG, "full"),
             ("main", "unrelated", "disabled"),
+            ("other", "team's key", "full"),
             ("invalid", TAG, "on"),
         ],
     )
@@ -62,6 +63,7 @@ def information_schema(spark, new_schema):
         [
             ("main", "staging", TAG, "disabled"),
             ("main", "sales", TAG, "Full"),
+            ("other", "sales", "team's key", "disabled"),
             ("invalid", "raw", TAG, ""),
         ],
     )
@@ -74,11 +76,29 @@ def information_schema(spark, new_schema):
             ("main", "sales", "excluded", TAG, "disabled"),
             ("main", "staging", "override", TAG, "full"),
             ("other", "sales", "only_table_tag", TAG, "full"),
+            ("other", "sales", "orders", "team's key", "full"),
             ("untagged", "sales", "orders", "unrelated", "full"),
             ("invalid", "raw", "a", TAG, None),
         ],
     )
     return namespace
+
+
+def test_custom_key_replaces_default_at_all_three_levels(spark, information_schema):
+    tables = Mock()
+    tables.list.return_value = [SimpleNamespace(name="orders", table_id="id")]
+    result = discover_targets(
+        spark,
+        Destination("main", "history"),
+        tables=tables,
+        information_schema=information_schema,
+        run_id="r1",
+        detected_at=NOW,
+        tracking_tag_name="team's key",
+    )
+    assert result.targets == (Target("id", TableName("other", "sales", "orders"), Mode.FULL),)
+    assert not result.events
+    assert not result.failures
 
 
 def test_discovery_joins_by_full_name_and_excludes_only_own_tables(spark, information_schema):

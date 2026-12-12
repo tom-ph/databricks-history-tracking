@@ -13,7 +13,7 @@ concurrency:
 
 jobs:
   checks:
-    name: Ruff and unit tests
+    name: Ruff, unit tests and offline bundle checks
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -37,6 +37,11 @@ jobs:
         run: uv run --no-sync pytest tests/unit
       - name: Check benchmark tooling
         run: uv run --no-sync python -m pytest scripts/benchmark/tests/unit
+      - uses: databricks/setup-cli@d76f84cea9893ce68311a1f33fb0c95af6c963b7 # v1.17.0
+        with:
+          version: "1.17.0"
+      - name: Build the wheel and validate the bundle offline
+        run: uv run --no-sync pytest tests/bundle
 
   spark:
     name: Spark and Delta Lake

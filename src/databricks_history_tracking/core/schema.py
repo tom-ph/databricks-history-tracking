@@ -13,7 +13,7 @@ from typing import Any
 
 from databricks_history_tracking.core.sql import quote, string_literal
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 """Version of the destination tables. Each table stores it in a table property."""
 
 SCHEMA_VERSION_PROPERTY = "history_tracking.schema_version"
@@ -226,7 +226,7 @@ COLLECTOR_EVENTS = TableSpec(
         Column("table_id", "STRING", "Table concerned, if the event concerns a table."),
         Column("object_type", "STRING", "CATALOG, SCHEMA or TABLE.", nullable=False),
         Column("object_name", "STRING", "Full name of the catalog, schema or table concerned."),
-        Column("tag_value", "STRING", "Original history_tracking value for an invalid tag."),
+        Column("tag_value", "STRING", "Original value of an invalid tracking tag."),
         Column("first_version", "BIGINT", "First version concerned, if any."),
         Column("last_version", "BIGINT", "Last version concerned, if any."),
         Column("message", "STRING", "Description of the event."),
@@ -257,6 +257,11 @@ COLLECTOR_RUNS = TableSpec(
         Column("gaps_detected", "INT", "Gaps found in the history."),
         Column("history_reads", "BIGINT", "History SQL requests, including batches and retries."),
         Column("max_lag_seconds", "BIGINT", "Longest delay from commit to collection in seconds."),
+        Column("workspace_id", "STRING", "Databricks workspace of the collector job."),
+        Column("job_id", "STRING", "Databricks ID of the collector job."),
+        Column("job_run_id", "STRING", "Databricks job run ID shared by task retries."),
+        Column("usage_policy_id", "STRING", "Explicitly configured serverless usage policy ID."),
+        Column("job_tags", "MAP<STRING, STRING>", "Job tags configured at deployment."),
     ),
     key=("run_id",),
     write_mode=WriteMode.UPSERT,

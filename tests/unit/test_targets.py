@@ -40,14 +40,17 @@ def test_reports_invalid_tags_even_when_overridden():
     assert invalid == {"CATALOG": "on", "SCHEMA": "Full"}
 
 
-def discover(monkeypatch, rows, tables, run_id="r1"):
-    monkeypatch.setattr(targets, "_tagged_tables", lambda spark, information_schema: iter(rows))
+def discover(monkeypatch, rows, tables, run_id="r1", **kwargs):
+    monkeypatch.setattr(
+        targets, "_tagged_tables", lambda spark, information_schema, tag: iter(rows)
+    )
     return targets.discover_targets(
         None,
         Destination("main", "history"),
         tables=tables,
         run_id=run_id,
         detected_at=datetime.now(timezone.utc),
+        **kwargs,
     )
 
 
@@ -102,3 +105,11 @@ def test_repeated_parent_tags_produce_one_event_even_without_targets(monkeypatch
     [replayed] = retry.events
     key = COLLECTOR_EVENTS.column_names.index("event_id")
     assert original[key] == replayed[key]
+    [custom] = discover(monkeypatch, rows, tables, tracking_tag_name="corp_key").events
+    assert custom[key] != original[key]
+    assert "corp_key" in custom[COLLECTOR_EVENTS.column_names.index("message")]
+
+
+def test_blank_tracking_key_is_rejected(monkeypatch):
+    with pytest.raises(ValueError, match="tracking_tag_name"):
+        discover(monkeypatch, [], Mock(), tracking_tag_name="  ")

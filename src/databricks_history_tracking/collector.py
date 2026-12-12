@@ -12,7 +12,7 @@ from threading import Event
 from typing import TYPE_CHECKING, Any, TypeVar
 from uuid import uuid4
 
-from databricks_history_tracking.core.events import event_record
+from databricks_history_tracking.core.events import DEFAULT_TRACKING_TAG, event_record
 from databricks_history_tracking.core.history import (
     commit_records,
     history_fetcher,
@@ -20,7 +20,7 @@ from databricks_history_tracking.core.history import (
     read_table_history,
 )
 from databricks_history_tracking.core.incremental import Status, TableRead
-from databricks_history_tracking.core.runs import RunMetrics, track_run
+from databricks_history_tracking.core.runs import JobContext, RunMetrics, track_run
 from databricks_history_tracking.core.schema import COLLECTOR_EVENTS, COLLECTOR_STATE, TABLE_COMMITS
 from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import Destination, ensure_tables, write
@@ -240,6 +240,8 @@ def run_collector(
     history_batch_size: int = 16,
     write_batch_size: int = 10_000,
     compute_type: str = "serverless",
+    tracking_tag_name: str = DEFAULT_TRACKING_TAG,
+    job_context: JobContext | None = None,
     information_schema: tuple[str, str] = ("system", "information_schema"),
 ) -> CollectorResult:
     """Discover, read and checkpoint one run. Pass WorkspaceClient().tables as tables.
@@ -253,7 +255,12 @@ def run_collector(
     ensure_tables(spark, destination)
     run_id = str(uuid4())
     with track_run(
-        spark, destination, run_id=run_id, parallelism=parallelism, compute_type=compute_type
+        spark,
+        destination,
+        run_id=run_id,
+        parallelism=parallelism,
+        compute_type=compute_type,
+        job_context=job_context,
     ) as metrics:
         selection = discover_targets(
             spark,
@@ -261,6 +268,7 @@ def run_collector(
             tables=tables,
             run_id=run_id,
             detected_at=datetime.now(timezone.utc),
+            tracking_tag_name=tracking_tag_name,
             information_schema=information_schema,
         )
         failures = dict(selection.failures)

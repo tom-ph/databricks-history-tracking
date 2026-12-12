@@ -1,0 +1,35 @@
+resources:
+  jobs:
+    collector:
+      name: databricks-history-tracking-${bundle.target}
+      run_as:
+        service_principal_name: ${var.service_principal_application_id}
+      max_concurrent_runs: 1
+      performance_target: STANDARD
+      schedule:
+        quartz_cron_expression: ${var.quartz_cron_expression}
+        timezone_id: ${var.timezone_id}
+        pause_status: ${var.pause_status}
+      # cost_tags.py sets tags, optional usage_policy_id and the matching task arguments.
+      tasks:
+        - task_key: collect
+          environment_key: serverless
+          python_wheel_task:
+            package_name: databricks_history_tracking
+            entry_point: collect
+            parameters:
+              - --destination-catalog=${var.destination_catalog}
+              - --destination-schema=${var.destination_schema}
+              - --tracking-tag-name=${var.tracking_tag_name}
+              - --parallelism=${var.parallelism}
+              - --history-batch-size=${var.history_batch_size}
+              - --write-batch-size=${var.write_batch_size}
+              - "--workspace-id={{workspace.id}}"
+              - "--job-id={{job.id}}"
+              - "--job-run-id={{job.run_id}}"
+      environments:
+        - environment_key: serverless
+          spec:
+            environment_version: "6"
+            dependencies:
+              - ../dist/databricks_history_tracking-*.whl

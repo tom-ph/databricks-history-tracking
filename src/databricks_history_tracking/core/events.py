@@ -9,6 +9,8 @@ from typing import Any
 
 from databricks_history_tracking.core.schema import COLLECTOR_EVENTS
 
+DEFAULT_TRACKING_TAG = "history_tracking"
+
 
 def event_record(
     *,
@@ -21,6 +23,7 @@ def event_record(
     first_version: int | None = None,
     last_version: int | None = None,
     tag_value: str | None = None,
+    tag_name: str = DEFAULT_TRACKING_TAG,
     message: str | None = None,
 ) -> tuple[Any, ...]:
     """Build one collector_events row with an ID stable across retries and renames.
@@ -36,6 +39,9 @@ def event_record(
 
     if event_type == "invalid_tag":
         identity = (event_type, object_type, table_id, None if table_id else object_name, tag_value)
+        # Preserve event IDs already written for the original tag.
+        if tag_name != DEFAULT_TRACKING_TAG:
+            identity += (tag_name,)
     elif event_type in {"gap", "version_regression"}:
         if not table_id or first_version is None or last_version is None:
             raise ValueError(f"{event_type} requires a table_id and both versions")

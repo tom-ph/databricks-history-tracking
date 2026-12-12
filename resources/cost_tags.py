@@ -1,0 +1,35 @@
+"""Use one deployment configuration for the job and its collector_runs snapshot."""
+
+import json
+from dataclasses import replace
+
+from databricks.bundles.core import Bundle, job_mutator
+from databricks.bundles.jobs import Job
+
+
+@job_mutator
+def configure_collector(bundle: Bundle, job: Job) -> Job:
+    tags = bundle.variables["job_tags"]
+    if not isinstance(tags, dict) or any(
+        not isinstance(key, str) or not key.strip() or not isinstance(value, str)
+        for key, value in tags.items()
+    ):
+        raise ValueError("job_tags must map non-empty keys to string values")
+    if len(tags) > 25:
+        raise ValueError("Databricks jobs support at most 25 tags")
+
+    policy = bundle.variables["usage_policy_id"].strip()
+    required = str(bundle.variables["require_usage_policy"]).lower()
+    if required not in {"true", "false"}:
+        raise ValueError("require_usage_policy must be true or false")
+    if required == "true" and not policy:
+        raise ValueError(f"An explicit usage_policy_id is required for {bundle.target}")
+
+    # Pass a snapshot without granting the run-as principal access to the Jobs API.
+    [task] = job.tasks
+    wheel = task.python_wheel_task
+    parameters = [*wheel.parameters, f"--job-tags={json.dumps(tags, sort_keys=True)}"]
+    if policy:
+        parameters.append(f"--usage-policy-id={policy}")
+    task = replace(task, python_wheel_task=replace(wheel, parameters=parameters))
+    return replace(job, tags=tags, usage_policy_id=policy or None, tasks=[task])

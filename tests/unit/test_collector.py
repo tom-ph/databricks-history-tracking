@@ -123,6 +123,34 @@ def scenario(monkeypatch):
     return case
 
 
+def test_failed_attempt_and_retry_share_job_context_but_get_distinct_run_ids(scenario, monkeypatch):
+    job = runs.JobContext("12", "34", "56", {"Team": "Data"}, "policy")
+    keys = []
+
+    def discover(*args, **kwargs):
+        keys.append(kwargs["tracking_tag_name"])
+        if len(keys) == 1:
+            job.job_tags.clear()
+            raise RuntimeError("interrupted")
+        return scenario.discover(*args, **kwargs)
+
+    monkeypatch.setattr(collector, "discover_targets", discover)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        scenario.run(job_context=job, tracking_tag_name="my_key")
+    assert scenario.rows(COLLECTOR_RUNS)[-1]["job_tags"] == {"Team": "Data"}
+    job.job_tags["Team"] = "Data"
+    scenario.run(job_context=job, tracking_tag_name="my_key")
+
+    assert keys == ["my_key", "my_key"]
+    rows = scenario.rows(COLLECTOR_RUNS)
+    assert [row["status"] for row in rows] == ["RUNNING", "FAILED", "RUNNING", "SUCCESS"]
+    assert rows[0]["run_id"] != rows[2]["run_id"]
+    for row in rows:
+        assert (row["workspace_id"], row["job_id"], row["job_run_id"]) == ("12", "34", "56")
+        assert row["usage_policy_id"] == "policy"
+        assert row["job_tags"] == {"Team": "Data"}
+
+
 def test_many_small_tables_share_queries_and_writes(scenario):
     for i in range(1024):
         head = 10 + i % 4

@@ -12,12 +12,22 @@ wheels = [
 ]
 
 [[package]]
+name = "databricks-bundles"
+version = "1.31.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9f/2b/ac45c04a00b0fd7883f999b0134ad463512454b869b7b1c188af5ebe519b/databricks_bundles-1.31.0.tar.gz", hash = "sha256:642e288e7c53175b96a384766ae478f192df4a0e75875243f1fba09ee426fd5d", size = 345463, upload-time = "2026-12-10T09:52:50.589Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/98/11/aa51d457082a85e6debda74d20b61afcd86b815c54cfffd504aff3fdaba8/databricks_bundles-1.31.0-py3-none-any.whl", hash = "sha256:c7b93775dff6d11e18e50296bf1c71aa8fb1d8f891ed4530e47f9907740f1174", size = 827652, upload-time = "2026-12-10T09:52:49.455Z" },
+]
+
+[[package]]
 name = "databricks-history-tracking"
 version = "0.1.0.dev0"
 source = { editable = "." }
 
 [package.dev-dependencies]
 dev = [
+    { name = "databricks-bundles" },
     { name = "pytest" },
     { name = "ruff" },
 ]
@@ -29,6 +39,7 @@ spark = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "databricks-bundles", specifier = ">=1.31.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "ruff", specifier = ">=0.17.7" },
 ]
