@@ -29,6 +29,9 @@ jobs:
         run: |
           uv python install
           uv sync --locked
+      - name: Preview changelog
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        run: uv run --no-sync towncrier build --draft --version Unreleased >> "$GITHUB_STEP_SUMMARY"
       - name: Lint
         run: uv run --no-sync ruff check
       - name: Check formatting

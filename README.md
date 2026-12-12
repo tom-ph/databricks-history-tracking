@@ -312,6 +312,29 @@ The integration tests use local Spark and Delta Lake. Use a JDK 17 or 21 on Linu
 uv run --group spark pytest tests/spark
 ```
 
+### Changelog
+
+For each user-facing change, add a short note in English to `changelog.d/+<slug>.<type>.md` in the same commit. Use a unique, descriptive slug such as `+tracking-tag-name.added.md`. Write the note as plain Markdown without a leading bullet. The available types are `added`, `changed`, `deprecated`, `removed`, `fixed` and `security`.
+
+Include changes to behavior, configuration, deployment requirements or the data contract. Use `changed` for data contract changes and link to any required migration. Internal refactoring, tests, CI and internal documentation do not need fragments.
+
+For pull requests targeting `main`, the CI run summary shows the pending release notes as they would appear after merging.
+
+To preview the release notes locally, run Towncrier from the repository root. Replace `0.1.0` with the target version.
+
+```bash
+uv run towncrier build --draft --version 0.1.0
+```
+
+To prepare a release, update the version and consolidate the fragments into `CHANGELOG.md`. Replace `0.1.0` with the target version.
+
+```bash
+uv version 0.1.0
+uv run towncrier build --yes --version 0.1.0
+```
+
+Review the generated notes and fragment deletions. Commit them with `pyproject.toml` and `uv.lock`, then tag the release commit `v0.1.0`.
+
 ## Benchmarks
 
 The [Databricks benchmark suite](scripts/benchmark/README.md) lives in `scripts/benchmark/`, outside the collector wheel. Its notebook starts in preview mode. It can compare history reads on synthetic Delta tables, replay a day of changes and attribute serverless job usage when billing data is available. The profiles cover 100, 1,000 and 10,000 tables. CI runs only local checks with small fixtures.

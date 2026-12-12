@@ -1,0 +1,1 @@
+`collector_runs` now keeps one row per `run_id`. It records `RUNNING` at startup, then `SUCCESS`, `PARTIAL` or `FAILED` on completion, with run-level errors, maximum collection lag, parallelism and compute type.

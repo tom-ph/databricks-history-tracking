@@ -1,0 +1,1 @@
+Destination schema version 3 adds nullable `workspace_id`, `job_id`, `job_run_id`, `usage_policy_id` and `job_tags` to `collector_runs` for cost attribution. [Upgrade version 2](README.md#upgrade-from-schema-version-2) before deploying. Version 1 also needs the required catalog, schema and table names in `table_commits`.

@@ -1,0 +1,1 @@
+The bundle accepts a complete replacement for the default job tags and an existing serverless usage policy ID. The `prod` target requires an explicit policy by default. Deployment requires uv and Databricks CLI 1.17.0 or later.

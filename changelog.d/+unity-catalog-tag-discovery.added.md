@@ -1,0 +1,1 @@
+`discover_targets` selects Delta tables using `history_tracking` tags on catalogs, schemas and tables. It excludes the collector's own tables, returns deduplicated `invalid_tag` events and reports unresolved Unity Catalog IDs separately.

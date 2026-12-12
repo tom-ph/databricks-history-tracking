@@ -1,0 +1,1 @@
+A Databricks bundle builds the wheel and schedules the collector as a service principal on serverless Standard. It runs daily at 01:00 Europe/Berlin by default. Schedule, time zone, destination, parallelism and batch sizes are configurable at deployment.

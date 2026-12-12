@@ -46,11 +46,26 @@ markers = [
     "spark: needs a local Spark session with Delta Lake (JDK 17 or 21)",
 ]
 
+[tool.towncrier]
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+title_format = "## [{version}] - {project_date}"
+ignore = ["README.md"]
+type = [
+    { name = "Added" },
+    { name = "Changed" },
+    { name = "Deprecated" },
+    { name = "Removed" },
+    { name = "Fixed" },
+    { name = "Security" },
+]
+
 [dependency-groups]
 dev = [
     "databricks-bundles>=1.31.0",
     "pytest>=9.2.0",
     "ruff>=0.17.7",
+    "towncrier>=26.9.0",
 ]
 spark = [
     "delta-spark>=4.4.1",

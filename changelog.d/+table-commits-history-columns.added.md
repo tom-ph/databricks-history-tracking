@@ -1,0 +1,1 @@
+`table_commits` stores the known columns of `DESCRIBE HISTORY` alongside the table ID, name, collection time and run ID. The writer ignores extra history fields and fills missing optional fields with null.
