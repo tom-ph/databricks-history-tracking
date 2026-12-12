@@ -1,0 +1,5 @@
+extend = "../../pyproject.toml"
+builtins = ["spark", "dbutils", "display"]
+
+[lint.isort]
+known-first-party = ["databricks_history_tracking", "scripts", "tests"]

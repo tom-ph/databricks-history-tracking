@@ -44,7 +44,7 @@ for table, error in result.failures.items():
 
 ### Many small tables
 
-The example shows the defaults. Each source still has its own Delta log.
+The example shows the defaults. The collector checks every tracked table on each run. Batching reduces SQL requests, but each source still has its own Delta log. We plan to [evaluate ways to skip checks on idle tables](#history-checks-under-consideration).
 
 | Setting | Effect |
 |---|---|
@@ -201,6 +201,10 @@ The integration tests use local Spark and Delta Lake. Use a JDK 17 or 21 on Linu
 uv run --group spark pytest tests/spark
 ```
 
+## Benchmarks
+
+The [Databricks benchmark suite](scripts/benchmark/README.md) lives in `scripts/benchmark/`, outside the collector wheel. Its notebook starts in preview mode. It can compare history reads on synthetic Delta tables, replay a day of changes and attribute serverless job usage when billing data is available. The profiles cover 100, 1,000 and 10,000 tables. CI runs only local checks with small fixtures.
+
 ## Limitations
 
 - Commits that expired before they were saved cannot be recovered from the source log.
@@ -212,10 +216,34 @@ uv run --group spark pytest tests/spark
 
 | Version | Scope |
 |---|---|
-| v0.1 | Incremental collector, tag configuration, state and event handling, idempotent MERGE, serverless job |
-| v0.2 | Choice of serverless compute or a job cluster at deployment, normalized metrics in `table_commits_normalized`, dashboard, alerts and retention |
+| v0.1 | Incremental collector, tag configuration, state and event handling, idempotent MERGE, [daily serverless job](#planned-collection-schedule) |
+| v0.2 | Choice of serverless compute or a job cluster at deployment, normalized metrics in `table_commits_normalized`, dashboard, alerts, [optional row expiry and liquid clustering](#planned-history-storage-options) |
 | v0.3 | `aggregated` mode with hourly metrics in `table_commits_hourly`, predicate redaction and CLI |
 | v1.0 | Stable data contract, guaranteed migrations |
+
+### Planned collection schedule
+
+The v0.1 serverless job will run **once a day at 01:00** in the job's configured time zone by default. Each run will check every tracked table. After the first load, the collector saves only commits newer than each table's checkpoint.
+
+The bundle will let you configure the schedule and time zone. A daily run suits historical analysis. If you need to spot unusual changes sooner, you can schedule hourly runs at the cost of checking every tracked table more often.
+
+### Planned history storage options
+
+The v0.2 plan includes two independent options for the destination table `table_commits`.
+
+- **Row expiry** will be off by default. You can set how many days to keep each row from `collected_at`, the recorded collection time. This gives backfilled commits the full retention period. Expiry leaves collector checkpoints and source Delta logs untouched.
+- **Liquid clustering** will become configurable. The current collector uses fixed keys `(table_id, timestamp)`. With the new option enabled, the initial key will be `collected_at`. Where supported, [automatic liquid clustering](https://docs.databricks.com/aws/en/tables/automatic-liquid-clustering) can then adapt the keys to query patterns. Otherwise, `collected_at` will remain the fixed key on tables that support liquid clustering.
+
+### History checks under consideration
+
+We plan to compare two strategies against checking every tracked table on every run (`all`). These names describe benchmark scenarios. Neither strategy is available as a job setting or a `history_tracking` tag value.
+
+| Strategy | Which tables to check | Trade-off |
+|---|---|---|
+| `adaptive` | Use previously collected commits to check active tables more often and idle tables less often. | Requires no additional permissions. The first commit after a quiet period may take longer to appear. |
+| `lineage` | Prioritize recent write targets from a restricted view of [Unity Catalog table lineage](https://docs.databricks.com/aws/en/admin/system-tables/lineage). | The service principal needs access to the view. Lineage events can arrive late or be missing. |
+
+Both strategies would still discover tags on every run, check new and previously failed tables immediately, and revisit every tracked table within a bounded interval. A skipped check would leave the checkpoint unchanged. The benchmark would compare reads avoided and collection delay against a full check before we decide whether to ship either strategy.
 
 ## License
 

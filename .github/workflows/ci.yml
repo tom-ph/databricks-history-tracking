@@ -35,6 +35,8 @@ jobs:
         run: uv run --no-sync ruff format --check
       - name: Run unit tests
         run: uv run --no-sync pytest tests/unit
+      - name: Check benchmark tooling
+        run: uv run --no-sync python -m pytest scripts/benchmark/tests/unit
 
   spark:
     name: Spark and Delta Lake
@@ -62,3 +64,7 @@ jobs:
         env:
           PYSPARK_PYTHON: ${{ github.workspace }}/.venv/bin/python
         run: uv run --no-sync pytest tests/spark
+      - name: Check isolated benchmark fixtures on local Delta
+        env:
+          PYSPARK_PYTHON: ${{ github.workspace }}/.venv/bin/python
+        run: uv run --no-sync python -m pytest scripts/benchmark/tests/spark
