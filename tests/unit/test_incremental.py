@@ -57,6 +57,19 @@ def versions(read: TableRead[FakeCommit]) -> list[int]:
 
 
 class TestFirstRun:
+    @pytest.mark.parametrize(
+        ("oldest", "head", "limits"),
+        [(0, 3, [4]), (30, 32, [4]), (30, 33, [4, None]), (0, 10, [4, None])],
+    )
+    def test_bounded_first_read_never_truncates_the_log(self, oldest, head, limits):
+        log = FakeLog(oldest=oldest, head=head)
+
+        read = read_new_commits(log, None, initial_limit=4)
+
+        assert versions(read) == list(range(oldest, head + 1))
+        assert read.gaps == ()
+        assert log.calls == limits
+
     def test_reads_the_whole_history(self):
         log = FakeLog(oldest=0, head=5)
 
@@ -78,6 +91,24 @@ class TestFirstRun:
 
 
 class TestIncrementalRead:
+    @pytest.mark.parametrize("count", [0, 1, 2, 3, 4])
+    def test_reuses_recent_window(self, count):
+        log = FakeLog(oldest=0, head=100 + count)
+
+        read = read_new_commits(log, 100, initial_limit=4)
+
+        assert log.calls == [4]
+        assert versions(read) == list(range(101, 101 + count))
+        assert read.last_version == 100 + count
+        assert read.gaps == ()
+
+    def test_latest_commit_already_answers_a_single_version_change(self):
+        log = FakeLog(oldest=0, head=101)
+        read = read_new_commits(log, 100)
+
+        assert log.calls == [1]
+        assert versions(read) == [101]
+
     def test_skips_a_table_that_did_not_change(self):
         log = FakeLog(oldest=0, head=100)
 
@@ -108,6 +139,15 @@ class TestIncrementalRead:
 
 
 class TestConcurrentCommits:
+    def test_new_writes_after_a_saturated_window(self):
+        log = FakeLog(oldest=0, head=105, before_read=commits_before_read(call=2, count=3))
+
+        read = read_new_commits(log, 100, margin=0, initial_limit=4)
+
+        assert versions(read) == list(range(101, 109))
+        assert read.gaps == ()
+        assert log.calls == [4, 5, 10]
+
     def test_commit_between_the_reads_is_not_a_gap(self):
         # head is 105. Version 106 arrives before the second read, so LIMIT 5
         # returns 102..106, while version 101 is still in the log.
@@ -153,6 +193,13 @@ class TestConcurrentCommits:
 
 
 class TestGaps:
+    def test_short_window_proves_prefix_expired(self):
+        log = FakeLog(oldest=107, head=109)
+        read = read_new_commits(log, 100, initial_limit=4)
+
+        assert log.calls == [4]
+        assert read.gaps == (VersionRange(101, 106),)
+
     def test_expired_versions_are_a_gap(self):
         log = FakeLog(oldest=103, head=105)
 
@@ -217,7 +264,7 @@ class TestAnomalies:
         assert read.gaps == ()
 
 
-@pytest.mark.parametrize("arguments", [{"margin": -1}, {"max_reads": 1}])
+@pytest.mark.parametrize("arguments", [{"margin": -1}, {"max_reads": 1}, {"initial_limit": 0}])
 def test_rejects_invalid_arguments(arguments):
     with pytest.raises(ValueError):
         read_new_commits(FakeLog(oldest=0, head=5), 3, **arguments)

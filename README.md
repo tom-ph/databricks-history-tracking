@@ -2,7 +2,7 @@
 
 Keep the Delta commit history of many tables in one place. Query changes across a schema or catalog long after the source logs expire.
 
-> **Pre-alpha · v0.1 in development.** The Python package can discover tagged Unity Catalog tables, read their history incrementally, check for missing versions and write commits to Delta. The scheduled collector and deployment bundle are still in development.
+> **Pre-alpha · v0.1 in development.** You can run the Python collector manually. The deployment bundle, scheduled job and validation on Databricks serverless are still pending.
 
 ## Why
 
@@ -17,7 +17,46 @@ Saving each commit with its table ID makes it possible to ask “What changed in
 | `system.storage.table_metrics_history` | Changes in table storage size |
 | `system.access.audit` | Audit events such as DDL and permission changes |
 
-## Read a table with Spark
+## Run the collector
+
+Install the package in an environment with a Delta-enabled Spark session and the Databricks SDK. Create the destination schema, [tag the source tables](#select-tables-with-unity-catalog-tags) and use the same identity for Spark and the SDK. Run one collector at a time per destination.
+
+```python
+from databricks.sdk import WorkspaceClient
+
+from databricks_history_tracking.collector import run_collector
+from databricks_history_tracking.core.store import Destination
+
+result = run_collector(
+    spark,
+    Destination("governance", "history"),
+    tables=WorkspaceClient().tables,
+    parallelism=8,
+    history_batch_size=16,
+    write_batch_size=10_000,
+)
+print(result.run_id, result.metrics)
+for table, error in result.failures.items():
+    print(table, error)
+```
+
+[`run_collector`](src/databricks_history_tracking/collector.py) creates or checks the four destination tables, discovers targets and reads checkpoint columns once for the run. It saves commits first, then events, then state. An interrupted run can safely replay the same commits. A failed table keeps its last successful checkpoint. Unresolved table IDs appear in `result.failures` by name and count toward `PARTIAL` without creating a state row.
+
+### Many small tables
+
+The example shows the defaults. Each source still has its own Delta log.
+
+| Setting | Effect |
+|---|---|
+| `parallelism` | Up to 8 workers share the work of fetching groups and retrying individual tables. |
+| `history_batch_size` | On compatible runtimes, combine up to 16 bounded `DESCRIBE HISTORY` queries with `UNION ALL` in one SQL request. Set to 1 for standalone requests. |
+| `write_batch_size` | Merge up to 10,000 rows at a time across tables. An empty batch skips the write. |
+
+For a tracked table, the collector starts with the latest four versions. A grouped request filters out versions older than the checkpoint, so an unchanged table returns one row. An empty result triggers an unfiltered check for a version regression. A new table starts with up to 32 versions in a group. If a window may have missed commits, the collector reads that table again with a larger limit or the full retained history for a first load.
+
+The first group tests SQL support. A syntax error switches the run to standalone reads, as happens with local Delta Lake. Other group errors trigger individual retries for that group, so one inaccessible table does not block the rest. `collector_runs.history_reads` counts SQL requests, including failed attempts and retries. A successful group counts once, regardless of how many logs it reads.
+
+## Read a single table with Spark
 
 The [Spark reader](src/databricks_history_tracking/core/history.py) takes an existing Delta-enabled Spark session, the source table's stable ID and its last saved version. The destination schema must already exist.
 
@@ -44,7 +83,7 @@ The reader returns commits in ascending version order. The caller handles persis
 ### Incremental reads and recovery
 
 - **First read.** The reader returns all commits still in the log. Versions that expired before tracking began are outside the tracked interval.
-- **Subsequent reads.** A single `DESCRIBE HISTORY ... LIMIT 1` is enough for an unchanged table. If concurrent writes push older commits out of the result, the reader retries with a larger limit. It raises an error if it exhausts the retry budget.
+- **Subsequent reads.** By default the standalone reader uses `DESCRIBE HISTORY ... LIMIT 1`. That covers an unchanged table or one new commit. Set `initial_limit` to reuse a larger first window. If concurrent writes push older commits out of the result, the reader retries with a larger limit. It raises an error if it exhausts the retry budget.
 - **Gaps.** For each missing range, `read_table_history` checks `table_commits` for the same `table_id`. It returns only the versions missing from both places. Reads with no gaps skip this lookup.
 
 For example, a run writes versions 101–105 and stops before updating its state from 100. By the next run the source log starts at 104. Versions 101–103 are already in the destination, so the retry reports no gap. If only 101 was saved, the retry reports 102–103. Replaying 104 and 105 is safe because the write matches commits by `(table_id, version)`.
@@ -64,9 +103,9 @@ For example, a run writes versions 101–105 and stops before updating its state
 
 ### Recording a run
 
-After `ensure_tables`, wrap collection in [`track_run`](src/databricks_history_tracking/core/runs.py) with a fresh `run_id` for each attempt. It writes `RUNNING` before collection and updates the same row when the block exits. A process killed mid-run can leave a `RUNNING` row with no finish time.
+`run_collector` uses [`track_run`](src/databricks_history_tracking/core/runs.py) automatically with a fresh `run_id` for each attempt. It writes `RUNNING` before collection and updates the same row when the block exits. A process killed mid-run can leave a `RUNNING` row with no finish time.
 
-The context manager yields a metrics object. Report each table once, after checking any gaps against the destination.
+If you use the context manager directly, it yields a metrics object. Report each table once, after checking any gaps against the destination.
 
 - Use `metrics.record_read(result, collected_at=...)` for a completed read.
 - Use `metrics.record_failure(history_reads=...)` for a handled read error.
@@ -74,7 +113,7 @@ The context manager yields a metrics object. Report each table once, after check
 The final status reflects the outcome of the block.
 
 - `SUCCESS` means the block finished with no table failures.
-- `PARTIAL` means the block finished with one or more failed tables, including version regressions. Individual errors belong in `collector_state`.
+- `PARTIAL` means the block finished with one or more failed tables, including version regressions. The collector saves individual errors in `collector_state` when the table ID is available.
 - `FAILED` means an exception escaped the block. The tracker records `error_message` and re-raises the exception.
 
 The maximum lag is the longest delay in whole seconds between a commit and its collection, including the first load. It stays null when no commit timestamp is available. Run duration is `finished_at - started_at`.
@@ -165,9 +204,9 @@ uv run --group spark pytest tests/spark
 ## Limitations
 
 - Commits that expired before they were saved cannot be recovered from the source log.
-- The first read brings all available history for one table into driver memory.
+- A first load can bring the full retained history of several tables into driver memory concurrently. Lower `parallelism` to reduce peak memory. The write batch size controls MERGE size only.
 - Raw operation parameters can include sensitive predicate values. Restrict access to the destination tables.
-- The tests cover local Spark with Delta Lake. Validation on Databricks serverless with Unity Catalog is still pending.
+- The tests cover local Spark with Delta Lake. Grouped history syntax, throughput and memory use on Databricks serverless with Unity Catalog still need workspace validation.
 
 ## Roadmap
 

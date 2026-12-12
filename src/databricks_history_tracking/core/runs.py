@@ -39,12 +39,15 @@ class RunMetrics:
         self.tables_failed += 1
         self.history_reads += history_reads
 
-    def record_read(self, read: TableRead[Any], *, collected_at: datetime) -> None:
-        """Count a verified read. A version regression prevents normal collection."""
+    def record_read(
+        self, read: TableRead[Any], *, collected_at: datetime, history_reads: int | None = None
+    ) -> None:
+        """Count a verified read. Exclude any shared request already counted for its batch."""
+        requests = read.reads if history_reads is None else history_reads
         if read.status is Status.VERSION_REGRESSION:
-            self.record_failure(history_reads=read.reads)
+            self.record_failure(history_reads=requests)
             return
-        self.history_reads += read.reads
+        self.history_reads += requests
         if read.status is Status.UP_TO_DATE:
             self.tables_up_to_date += 1
             return

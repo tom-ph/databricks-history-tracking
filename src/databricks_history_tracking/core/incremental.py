@@ -7,8 +7,9 @@ source log. An interrupted run may already have saved some of those versions.
 History is read through a ``fetch`` callable, so this module does not depend on
 Spark and can be tested without a cluster.
 
-The collector reads the newest version (``head``) first, then the commits after
-the saved version. The two reads see the Delta log at different times: if
+The collector first reads a small window of recent commits. When that window
+covers the new versions it can return immediately. If it needs another read,
+the two reads see the Delta log at different times: if
 commits arrive in between, a read sized on ``head`` stops short of the saved
 version, and the versions it misses look expired although they are still in the
 log. A gap is therefore reported only when a read reaches the oldest commit
@@ -126,6 +127,7 @@ def read_new_commits(
     fetch: Fetch[C],
     last_version: int | None,
     *,
+    initial_limit: int | None = None,
     margin: int = DEFAULT_MARGIN,
     max_reads: int = DEFAULT_MAX_READS,
 ) -> TableRead[C]:
@@ -135,9 +137,10 @@ def read_new_commits(
     table was never collected. In that case the whole history still in the log is
     read, and versions that expired before tracking started are not gaps.
 
-    Otherwise the newest version is read first, and nothing else is read if the
-    table has not changed. Then the newest ``head - last_version + margin``
-    commits are read:
+    By default the first request reads the whole log for a new table and the
+    latest commit for an existing table. Set ``initial_limit`` to start with a
+    bounded window instead. Reuse it if it covers the requested history.
+    Otherwise read the newest ``head - last_version + margin`` commits:
 
     - if the read reaches ``last_version + 1``, it is complete;
     - if it returned fewer rows than the limit, it reached the oldest commit in
@@ -152,13 +155,24 @@ def read_new_commits(
         EmptyHistoryError: a read returned no commits.
         TooManyReadsError: the read did not complete within ``max_reads`` calls.
     """
+    if initial_limit is not None and initial_limit < 1:
+        raise ValueError(f"initial_limit must be positive, got {initial_limit}")
     if margin < 0:
         raise ValueError(f"margin must be >= 0, got {margin}")
     if max_reads < 2:
         raise ValueError(f"max_reads must be >= 2, got {max_reads}")
 
+    limit = initial_limit
+    if limit is None and last_version is not None:
+        limit = 1
+    rows = _read(fetch, limit)
+    reads = 1
     if last_version is None:
-        commits = _by_version(_read(fetch, None))
+        # A saturated window ending above zero may hide older, unexpired commits.
+        if limit is not None and len(rows) >= limit and _oldest(rows) > 0:
+            rows = _read(fetch, None)
+            reads += 1
+        commits = _by_version(rows)
         newest = commits[-1].version
         return TableRead(
             status=Status.COLLECTED,
@@ -166,30 +180,25 @@ def read_new_commits(
             gaps=_missing(commits, first=commits[0].version),
             last_version=newest,
             head=newest,
-            reads=1,
+            reads=reads,
         )
 
-    head = _newest(_read(fetch, 1))
-    reads = 1
+    head = _newest(rows)
     if head == last_version:
         return _nothing_read(Status.UP_TO_DATE, last_version, head, reads)
     if head < last_version:
         return _nothing_read(Status.VERSION_REGRESSION, last_version, head, reads)
 
-    limit = head - last_version + margin
-    while True:
+    assert limit is not None
+    while len(rows) >= limit and _oldest(rows) > last_version + 1:
         if reads == max_reads:
             raise TooManyReadsError(
                 f"{reads} reads did not reach version {last_version + 1}: "
                 "commits keep arriving faster than they are read"
             )
+        limit = head - last_version + margin if reads == 1 else limit * 2
         rows = _read(fetch, limit)
         reads += 1
-        if _oldest(rows) <= last_version + 1:
-            break  # Complete.
-        if len(rows) < limit:
-            break  # Reached the oldest commit in the log: what is missing expired.
-        limit *= 2  # Commits arrived after `head` was read: read further back.
 
     head = _newest(rows)
     if head <= last_version:

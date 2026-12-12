@@ -1,0 +1,287 @@
+"""Exercise the coordinator and count actual SQL submissions without a Spark cluster."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from types import SimpleNamespace
+
+import pytest
+
+from databricks_history_tracking import collector
+from databricks_history_tracking.core import runs
+from databricks_history_tracking.core.schema import (
+    COLLECTOR_EVENTS,
+    COLLECTOR_RUNS,
+    COLLECTOR_STATE,
+    TABLE_COMMITS,
+)
+from databricks_history_tracking.core.sql import TableName
+from databricks_history_tracking.core.store import Destination
+from databricks_history_tracking.unity_catalog.targets import Discovery, Mode, Target
+
+DESTINATION = Destination("main", "history")
+
+
+class Commit(dict):
+    @property
+    def version(self):
+        return self["version"]
+
+
+class FakeSpark:
+    """Log SQL requests and interleave results from the branches of a UNION ALL."""
+
+    def __init__(self):
+        self.logs = {}
+        self.state = {}
+        self.queries = []
+        self.transfers = []
+        self.state_scans = 0
+        self.supports_groups = True
+
+    def table(self, name):
+        assert name == DESTINATION.table(COLLECTOR_STATE).quoted
+        self.state_scans += 1
+        return self
+
+    def select(self, *columns):
+        assert columns == ("table_id", "last_version", "consecutive_failures")
+        return self
+
+    def toLocalIterator(self):
+        return iter(self.state.values())
+
+    def sql(self, sql):
+        self.queries.append(sql)
+        branches = sql.split(" UNION ALL ")
+        if len(branches) > 1 and not self.supports_groups:
+            raise RuntimeError("PARSE_SYNTAX_ERROR")
+        rows = []
+        for i, branch in enumerate(branches):
+            if len(branches) > 1:
+                assert branch.startswith(f"SELECT {i} AS _history_source, h.* FROM (")
+            match = re.search(r"DESCRIBE HISTORY (`[^ ]+`)(?: LIMIT (\d+))?", branch)
+            name, limit = match.groups()
+            log = self.logs[name]
+            if isinstance(log, Exception):
+                raise log
+            versions = log[: int(limit)] if limit else log
+            boundary = re.search(r" WHERE h\.version >= (\d+)", branch)
+            if boundary:
+                versions = [v for v in versions if v >= int(boundary[1])]
+            rows.extend(Commit(version=v, _history_source=i, operation=name) for v in versions)
+        self.transfers.append(len(rows))
+        return SimpleNamespace(collect=lambda: rows[::-1])
+
+
+class Scenario:
+    def __init__(self):
+        self.spark = FakeSpark()
+        self.targets = []
+        self.events = []
+        self.failures = {}
+        self.writes = []
+        self.fail_write = None
+
+    def add(self, name, log, *, saved=None, failures=0):
+        table = TableName("main", "sales", name)
+        self.targets.append(Target(name, table, Mode.FULL))
+        self.spark.logs[table.quoted] = log
+        if saved is not None or failures:
+            self.spark.state[name] = SimpleNamespace(
+                table_id=name, last_version=saved, consecutive_failures=failures
+            )
+
+    def discover(self, *args, **kwargs):
+        return Discovery(tuple(self.targets), tuple(self.events), self.failures)
+
+    def write(self, spark, destination, spec, records):
+        if self.fail_write == spec:
+            raise RuntimeError("write interrupted")
+        self.writes.append((spec, records))
+
+    def rows(self, spec):
+        return [
+            dict(zip(spec.column_names, row, strict=True))
+            for table, records in self.writes
+            if table == spec
+            for row in records
+        ]
+
+    def run(self, **options):
+        return collector.run_collector(self.spark, DESTINATION, tables=None, **options)
+
+
+@pytest.fixture
+def scenario(monkeypatch):
+    case = Scenario()
+    monkeypatch.setattr(collector, "ensure_tables", lambda *args: None)
+    monkeypatch.setattr(collector, "discover_targets", case.discover)
+    monkeypatch.setattr(collector, "write", case.write)
+    monkeypatch.setattr(runs, "write", case.write)
+    return case
+
+
+def test_many_small_tables_share_queries_and_writes(scenario):
+    for i in range(1024):
+        head = 10 + i % 4
+        scenario.add(f"t{i}", range(head, -1, -1), saved=10)
+
+    result = scenario.run()
+
+    assert result.metrics.tables_checked == 1024
+    assert result.metrics.tables_up_to_date == 256
+    assert result.metrics.tables_collected == 768
+    assert result.metrics.commits_collected == 1536
+    assert result.metrics.history_reads == len(scenario.spark.queries) == 64
+    assert sum(scenario.spark.transfers) == 1024 + 1536
+    assert scenario.spark.state_scans == 1
+    assert [spec for spec, _ in scenario.writes] == [
+        COLLECTOR_RUNS,
+        TABLE_COMMITS,
+        COLLECTOR_STATE,
+        COLLECTOR_RUNS,
+    ]
+    commits = scenario.rows(TABLE_COMMITS)
+    assert all(row["operation"] == f"`main`.`sales`.`{row['table_id']}`" for row in commits)
+    assert Counter(row["version"] for row in commits) == {11: 768, 12: 512, 13: 256}
+    assert scenario.rows(COLLECTOR_RUNS)[-1]["status"] == "SUCCESS"
+
+
+def test_idle_tables_transfer_one_row_each_and_only_refresh_state(scenario):
+    for i in range(23):
+        scenario.add(f"t{i}", range(100, -1, -1), saved=100)
+
+    result = scenario.run(write_batch_size=10)
+
+    assert result.metrics.tables_up_to_date == 23
+    assert result.metrics.history_reads == 2
+    assert sum(scenario.spark.transfers) == 23
+    assert [len(rows) for spec, rows in scenario.writes if spec == COLLECTOR_STATE] == [10, 10, 3]
+    assert not scenario.rows(TABLE_COMMITS)
+    assert not scenario.rows(COLLECTOR_EVENTS)
+
+
+def test_empty_log_in_one_branch_does_not_hide_other_commits(scenario):
+    scenario.add("empty", [], saved=8)
+    scenario.add("active", [1, 0], saved=0)
+
+    result = scenario.run()
+
+    assert result.metrics.history_reads == 2
+    assert result.metrics.tables_failed == result.metrics.commits_collected == 1
+    assert "EmptyHistoryError" in result.failures[scenario.targets[0].table]
+    assert {row["table_id"]: row["last_version"] for row in scenario.rows(COLLECTOR_STATE)} == {
+        "empty": 8,
+        "active": 1,
+    }
+
+
+def test_big_tables_alone_need_further_reads_and_writes_are_bounded(scenario):
+    scenario.add("tiny", [1, 0])
+    scenario.add("new", range(39, -1, -1))
+    scenario.add("busy", range(17, -1, -1), saved=10)
+    result = scenario.run(write_batch_size=10, parallelism=1)
+
+    assert result.metrics.history_reads == len(scenario.spark.queries) == 3
+    assert result.metrics.commits_collected == 49
+    assert [len(rows) for spec, rows in scenario.writes if spec == TABLE_COMMITS] == [
+        10,
+        10,
+        10,
+        10,
+        9,
+    ]
+    assert {row["table_id"]: row["last_version"] for row in scenario.rows(COLLECTOR_STATE)} == {
+        "tiny": 1,
+        "new": 39,
+        "busy": 17,
+    }
+
+
+def test_group_failure_isolated_to_unreadable_table(scenario):
+    scenario.add("private", PermissionError("denied"), saved=7, failures=2)
+    scenario.add("healthy", [4, 3], saved=3)
+    scenario.add("fresh", [2, 1, 0])
+    scenario.add("idle", [7], saved=7)
+    unresolved = TableName("main", "sales", "unresolved")
+    scenario.failures[unresolved] = "no table id"
+
+    result = scenario.run(history_batch_size=2)
+
+    assert result.metrics.history_reads == len(scenario.spark.queries) == 4
+    assert result.metrics.tables_failed == 2
+    assert result.failures[unresolved] == "no table id"
+    assert result.metrics.tables_checked == 5
+    states = {row["table_id"]: row for row in scenario.rows(COLLECTOR_STATE)}
+    assert states["private"]["consecutive_failures"] == 3
+    assert states["private"]["last_version"] == 7
+    assert "denied" in states["private"]["last_error"]
+    assert states["healthy"]["last_version"] == 4
+    assert len(states) == 4
+    assert scenario.rows(COLLECTOR_RUNS)[-1]["status"] == "PARTIAL"
+
+
+@pytest.mark.parametrize(("batch_size", "requests"), [(1, 64), (4, 65)])
+def test_unsupported_syntax_falls_back_once_per_run(scenario, batch_size, requests):
+    scenario.spark.supports_groups = False
+    for i in range(64):
+        scenario.add(str(i), [3, 2, 1], saved=1)
+    result = scenario.run(history_batch_size=batch_size)
+    assert result.metrics.history_reads == len(scenario.spark.queries) == requests
+    assert result.metrics.commits_collected == 128
+    assert result.failures == {}
+
+
+def test_gaps_and_regressions_are_written_before_advancing_state(monkeypatch, scenario):
+    from databricks_history_tracking.core import history
+
+    monkeypatch.setattr(history, "stored_versions", lambda *args: iter([11]))
+    scenario.add("expired", [14, 13], saved=10)
+    scenario.add("regression", [3], saved=7)
+    result = scenario.run()
+
+    assert result.metrics.gaps_detected == result.metrics.tables_failed == 1
+    assert result.metrics.history_reads == len(scenario.spark.queries) == 2
+    assert scenario.spark.queries[-1] == "DESCRIBE HISTORY `main`.`sales`.`regression` LIMIT 4"
+    assert [spec for spec, _ in scenario.writes] == [
+        COLLECTOR_RUNS,
+        TABLE_COMMITS,
+        COLLECTOR_EVENTS,
+        COLLECTOR_STATE,
+        COLLECTOR_RUNS,
+    ]
+    assert {
+        (r["event_type"], r["first_version"], r["last_version"])
+        for r in scenario.rows(COLLECTOR_EVENTS)
+    } == {("gap", 12, 12), ("version_regression", 3, 7)}
+    states = {r["table_id"]: r for r in scenario.rows(COLLECTOR_STATE)}
+    assert states["expired"]["last_version"] == 14
+    assert states["regression"]["last_version"] == 7
+    assert states["regression"]["consecutive_failures"] == 1
+
+
+@pytest.mark.parametrize("spec", [TABLE_COMMITS, COLLECTOR_EVENTS])
+def test_interrupted_write_never_checkpoints_unwritten_data(scenario, spec):
+    scenario.add("orders", [1, 0])
+    scenario.add("regression", [1, 0], saved=9)
+    scenario.fail_write = spec
+    with pytest.raises(RuntimeError, match="write interrupted"):
+        scenario.run()
+    assert not scenario.rows(COLLECTOR_STATE)
+    assert scenario.rows(COLLECTOR_RUNS)[-1]["status"] == "FAILED"
+
+
+def test_empty_selection_does_not_scan_state_or_history(scenario):
+    result = scenario.run()
+    assert result.metrics.tables_checked == scenario.spark.state_scans == 0
+    assert not scenario.spark.queries
+    assert [spec for spec, _ in scenario.writes] == [COLLECTOR_RUNS, COLLECTOR_RUNS]
+
+
+@pytest.mark.parametrize("setting", ["parallelism", "history_batch_size", "write_batch_size"])
+def test_rejects_nonpositive_limits_before_start(scenario, setting):
+    with pytest.raises(ValueError, match="positive"):
+        scenario.run(**{setting: 0})
+    assert not scenario.writes

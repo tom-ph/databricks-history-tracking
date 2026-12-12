@@ -9,6 +9,7 @@ import pytest
 from databricks_history_tracking.core.history import (
     commit_records,
     history_fetcher,
+    history_windows,
     read_table_history,
 )
 from databricks_history_tracking.core.incremental import Status, VersionRange, read_new_commits
@@ -46,6 +47,32 @@ def test_fetch_returns_the_newest_commits_first(spark, source):
 
     assert versions(fetch(None)) == [3, 2, 1, 0]
     assert versions(fetch(2)) == [3, 2]
+
+
+def test_grouped_query_filters_and_separates_windows_in_spark(spark):
+    # Local Delta only accepts DESCRIBE HISTORY as a standalone command.
+    # Substitute a relation for that command, keeping the generated Spark SQL.
+    tables = [TableName("main", "sales", f"t{i}") for i in range(4)]
+
+    class HistoryRelations:
+        def sql(self, statement):
+            for table in tables:
+                statement = statement.replace(
+                    f"DESCRIBE HISTORY {table.quoted}",
+                    "SELECT id AS version FROM range(8) ORDER BY id DESC",
+                )
+            return spark.sql(statement)
+
+    windows = history_windows(
+        HistoryRelations(),
+        [(tables[0], 4, 7), (tables[1], 4, 5), (tables[2], 4, 9), (tables[3], 6, None)],
+    )
+    assert [sorted(versions(window)) for window in windows] == [
+        [7],
+        [5, 6, 7],
+        [],
+        [2, 3, 4, 5, 6, 7],
+    ]
 
 
 def test_incremental_read_without_gaps_needs_no_destination_lookup(spark, source):

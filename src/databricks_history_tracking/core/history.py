@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -26,13 +26,17 @@ def read_table_history(
     table_id: str,
     last_version: int | None,
     destination: Destination,
+    initial_limit: int | None = None,
+    fetch: Fetch[Row] | None = None,
 ) -> TableRead[Row]:
     """Read new commits and report only gaps that also exist in the destination.
 
     A run can stop after writing commits but before updating the state.
     If those commits have since expired, the source log alone looks incomplete.
     """
-    read = read_new_commits(history_fetcher(spark, table), last_version)
+    if fetch is None:
+        fetch = history_fetcher(spark, table)
+    read = read_new_commits(fetch, last_version, initial_limit=initial_limit)
     if not read.gaps:
         return read
 
@@ -41,6 +45,30 @@ def read_table_history(
         saved = stored_versions(spark, destination, table_id, gap)
         gaps.extend(gap.missing_from(saved))
     return replace(read, gaps=tuple(gaps))
+
+
+def history_windows(
+    spark: SparkSession, requests: Sequence[tuple[TableName, int, int | None]]
+) -> list[list[Row]]:
+    """Fetch bounded histories in one SQL request on runtimes supporting subqueries.
+
+    The numeric position keeps each table's rows separate regardless of the
+    order in which Spark returns them. The extra column is ignored on write.
+    """
+    branches = []
+    for index, (table, limit, last_version) in enumerate(requests):
+        branch = (
+            f"SELECT {index} AS _history_source, h.* "
+            f"FROM (DESCRIBE HISTORY {table.quoted} LIMIT {int(limit)}) AS h"
+        )
+        if last_version is not None:
+            # Keep the checkpoint to distinguish an idle table from a regression.
+            branch += f" WHERE h.version >= {int(last_version)}"
+        branches.append(branch)
+    windows: list[list[Row]] = [[] for _ in requests]
+    for row in spark.sql(" UNION ALL ".join(branches)).collect():
+        windows[row["_history_source"]].append(row)
+    return windows
 
 
 def history_fetcher(spark: SparkSession, table: TableName) -> Fetch[Row]:
