@@ -34,6 +34,7 @@ class FakeSpark:
 
     def __init__(self):
         self.logs = {}
+        self.grouped_logs = {}
         self.state = {}
         self.queries = []
         self.transfers = []
@@ -64,6 +65,8 @@ class FakeSpark:
             match = re.search(r"DESCRIBE HISTORY (`[^ ]+`)(?: LIMIT (\d+))?", branch)
             name, limit = match.groups()
             log = self.logs[name]
+            if len(branches) > 1:
+                log = self.grouped_logs.get(name, log)
             if isinstance(log, Exception):
                 raise log
             versions = log[: int(limit)] if limit else log
@@ -191,6 +194,66 @@ def test_idle_tables_transfer_one_row_each_and_only_refresh_state(scenario):
     assert not scenario.rows(COLLECTOR_EVENTS)
 
 
+def test_short_grouped_windows_do_not_turn_retained_commits_into_gaps(scenario, monkeypatch):
+    from databricks_history_tracking.core import history
+
+    # Reproduce the smoke counters with short branches, despite a successful UNION ALL.
+    monkeypatch.setattr(history, "stored_versions", lambda *args: iter(()))
+    for i in range(100):
+        versions = list(range(i if i <= 5 else 0, -1, -1))
+        scenario.add(f"t{i:05}", versions, saved=0)
+        name = scenario.targets[-1].table.quoted
+        scenario.spark.grouped_logs[name] = versions[:3]
+
+    result = scenario.run(parallelism=4, history_batch_size=16)
+
+    assert result.metrics.commits_collected == 15
+    assert result.metrics.gaps_detected == result.metrics.tables_failed == 0
+    assert result.metrics.tables_up_to_date == 95
+    assert not scenario.rows(COLLECTOR_EVENTS)
+    assert {(r["table_id"], r["version"]) for r in scenario.rows(TABLE_COMMITS)} == {
+        (f"t{i:05}", v) for i in range(1, 6) for v in range(1, i + 1)
+    }
+    queries = scenario.spark.queries
+    assert sum(scenario.spark.transfers) == 109 + 5 + 6
+    assert result.metrics.history_reads == len(queries) == 9
+    assert {q.split()[2] for q in queries if "UNION" not in q} == {
+        "`main`.`sales`.`t00004`",
+        "`main`.`sales`.`t00005`",
+    }
+
+
+def test_recheck_internal_holes_and_short_first_load_before_checkpointing(scenario):
+    scenario.add("active", [13, 12, 11, 10], saved=10)
+    scenario.add("new", [3, 2, 1, 0])
+    scenario.spark.grouped_logs = {
+        scenario.targets[0].table.quoted: [13, 11, 11, 10],
+        scenario.targets[1].table.quoted: [3, 2],
+    }
+    result = scenario.run()
+    assert result.metrics.history_reads == 3
+    assert result.metrics.commits_collected == 7
+    assert not scenario.rows(COLLECTOR_EVENTS)
+    assert {(r["table_id"], r["version"]) for r in scenario.rows(TABLE_COMMITS)} == {
+        *(("active", v) for v in (11, 12, 13)),
+        *(("new", v) for v in range(4)),
+    }
+
+
+def test_failed_window_confirmation_preserves_checkpoint(scenario):
+    scenario.add("active", PermissionError("denied"), saved=10)
+    scenario.add("idle", [7], saved=7)
+    scenario.spark.grouped_logs[scenario.targets[0].table.quoted] = [14, 13]
+    result = scenario.run()
+    assert result.metrics.tables_failed == 1
+    assert not scenario.rows(TABLE_COMMITS)
+    assert not scenario.rows(COLLECTOR_EVENTS)
+    assert {r["table_id"]: r["last_version"] for r in scenario.rows(COLLECTOR_STATE)} == {
+        "active": 10,
+        "idle": 7,
+    }
+
+
 def test_empty_log_in_one_branch_does_not_hide_other_commits(scenario):
     scenario.add("empty", [], saved=8)
     scenario.add("active", [1, 0], saved=0)
@@ -271,8 +334,11 @@ def test_gaps_and_regressions_are_written_before_advancing_state(monkeypatch, sc
     result = scenario.run()
 
     assert result.metrics.gaps_detected == result.metrics.tables_failed == 1
-    assert result.metrics.history_reads == len(scenario.spark.queries) == 2
-    assert scenario.spark.queries[-1] == "DESCRIBE HISTORY `main`.`sales`.`regression` LIMIT 4"
+    assert result.metrics.history_reads == len(scenario.spark.queries) == 3
+    assert set(scenario.spark.queries[1:]) == {
+        "DESCRIBE HISTORY `main`.`sales`.`expired` LIMIT 14",
+        "DESCRIBE HISTORY `main`.`sales`.`regression` LIMIT 4",
+    }
     assert [spec for spec, _ in scenario.writes] == [
         COLLECTOR_RUNS,
         TABLE_COMMITS,

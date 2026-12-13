@@ -19,7 +19,7 @@ from databricks_history_tracking.core.history import (
     history_windows,
     read_table_history,
 )
-from databricks_history_tracking.core.incremental import Status, TableRead
+from databricks_history_tracking.core.incremental import DEFAULT_MARGIN, Status, TableRead
 from databricks_history_tracking.core.runs import JobContext, RunMetrics, track_run
 from databricks_history_tracking.core.schema import COLLECTOR_EVENTS, COLLECTOR_STATE, TABLE_COMMITS
 from databricks_history_tracking.core.sql import TableName
@@ -151,6 +151,27 @@ def _windows(
             yield source, window or None
 
 
+def _initial_read(source: _Source, window: list[Row] | None) -> tuple[list[Row] | None, int | None]:
+    """Trust a grouped branch only when it covers every required version up to its head.
+
+    A short UNION ALL branch does not prove that the Delta log has expired.
+    Confirm a missing prefix or an internal hole with a standalone history read.
+    """
+    saved = source.last_version
+    if not window:
+        return None, None if saved is None else source.window
+
+    versions = {row.version for row in window}
+    head = max(versions)
+    if saved is None:
+        if len(versions) != head + 1:
+            return None, None
+    elif sum(version > saved for version in versions) != head - saved:
+        # Size the retry from the observed head, including room for concurrent writes.
+        return None, max(source.window, head - saved + DEFAULT_MARGIN)
+    return window, source.window
+
+
 def _read(
     spark: SparkSession, destination: Destination, source: _Source, window: list[Row] | None
 ) -> _Outcome:
@@ -166,9 +187,8 @@ def _read(
         attempts += 1
         return history_fetcher(spark, target.table)(limit)
 
-    # A standalone first load has no reason to guess how long its history is.
-    limit = source.window if window is not None or source.last_version is not None else None
     try:
+        window, limit = _initial_read(source, window)
         read = read_table_history(
             spark,
             target.table,

@@ -140,7 +140,9 @@ The example shows the defaults. The collector checks every tracked table on each
 | `history_batch_size` | On compatible runtimes, combine up to 16 bounded `DESCRIBE HISTORY` queries with `UNION ALL` in one SQL request. Set to 1 for standalone requests. |
 | `write_batch_size` | Merge up to 10,000 rows at a time across tables. An empty batch skips the write. |
 
-For a tracked table, the collector starts with the latest four versions. A grouped request filters out versions older than the checkpoint, so an unchanged table returns one row. An empty result triggers an unfiltered check for a version regression. A new table starts with up to 32 versions in a group. If a window may have missed commits, the collector reads that table again with a larger limit or the full retained history for a first load.
+For a tracked table, the collector starts with the latest four versions. A grouped request filters out versions older than the checkpoint, so an unchanged table returns one row. An empty result triggers an unfiltered check for a version regression. A new table starts with up to 32 versions in a group.
+
+The collector checks that each grouped result contains every version from the checkpoint plus one (or zero on first load) through the newest version returned. If any version is missing, even in a short result, the collector reads that table individually before reporting a gap or advancing the checkpoint. The retry uses a larger limit for tracked tables and the full retained history for new tables.
 
 The first group tests SQL support. A syntax error switches the run to standalone reads, as happens with local Delta Lake. Other group errors trigger individual retries for that group, so one inaccessible table does not block the rest. `collector_runs.history_reads` counts SQL requests, including failed attempts and retries. A successful group counts once, regardless of how many logs it reads.
 
