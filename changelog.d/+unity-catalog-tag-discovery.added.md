@@ -1,1 +1,1 @@
-`discover_targets` selects Delta tables using `history_tracking` tags on catalogs, schemas and tables. It excludes the collector's own tables, returns deduplicated `invalid_tag` events and reports unresolved Unity Catalog IDs separately.
+Select Delta tables with [Unity Catalog tags](README.md#select-tables-with-unity-catalog-tags). The most specific valid `full` or `disabled` assignment wins across catalog, schema and table levels. Set `tracking_tag_name` to override the default `history_tracking` key.

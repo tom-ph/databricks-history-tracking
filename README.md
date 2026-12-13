@@ -344,9 +344,13 @@ uv run --group spark pytest tests/spark
 
 ### Changelog
 
-For each user-facing change, add a short note in English to `changelog.d/+<slug>.<type>.md` in the same commit. Use a unique, descriptive slug such as `+tracking-tag-name.added.md`. Write the note as plain Markdown without a leading bullet. The available types are `added`, `changed`, `deprecated`, `removed`, `fixed` and `security`.
+Describe what users gain or need to do differently since the last published release. Cover behavior, configuration, deployment requirements and the data contract. Internal refactoring, tests, CI and internal documentation do not need fragments.
 
-Include changes to behavior, configuration, deployment requirements or the data contract. Use `changed` for data contract changes and link to any required migration. Internal refactoring, tests, CI and internal documentation do not need fragments.
+Add, edit or remove the relevant fragment in the same commit as the change. Use a unique filename such as `changelog.d/+collector-uninstall.added.md` and a short English Markdown note without a leading bullet.
+
+- Use `added` for a new feature. Until it ships, fold fixes and refinements into that note. If the feature is withdrawn before release, delete the note.
+- Use `fixed`, `changed` or `removed` only for behavior present in a previous release. For changes to a published data contract, use `changed` and link to any required migration.
+- Use `deprecated` for deprecation notices and `security` for security updates.
 
 For pull requests targeting `main`, the CI run summary shows the pending release notes as they would appear after merging.
 

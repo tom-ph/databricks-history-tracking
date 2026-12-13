@@ -1,1 +1,1 @@
-Incremental reads of Delta history. The reader retries with a larger limit if concurrent writes push older commits out of the result.
+The collector reads retained Delta history on first use and resumes from each table's checkpoint in `collector_state`. A failed read preserves the last successful version and timestamp while other tables continue to load.

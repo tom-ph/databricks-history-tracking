@@ -1,0 +1,1 @@
+`collector_runs` tracks each attempt from `RUNNING` to `SUCCESS`, `PARTIAL` or `FAILED`, with counters, errors and maximum collection lag. Workspace, job and run IDs, job tags and the usage policy ID support [cost attribution](README.md#attribute-serverless-usage).

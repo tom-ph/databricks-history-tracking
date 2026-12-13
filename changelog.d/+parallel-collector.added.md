@@ -1,1 +1,1 @@
-`run_collector` discovers targets, reads checkpoints once and collects histories with bounded parallelism. It groups small reads on compatible runtimes, retries failed groups by table and merges commits across tables before saving events and state.
+`run_collector` reads histories in parallel and batches writes across tables. On compatible runtimes, it groups small history requests and rechecks failed or incomplete results individually before advancing checkpoints.

@@ -1,1 +1,1 @@
-`read_table_history` checks missing versions against `table_commits` for the same table ID. A retry reports only the gaps that remain after accounting for commits saved before a run stopped.
+`collector_events` records history gaps, version regressions and invalid tags once across retries. The collector checks missing versions against saved commits for the same table ID before reporting a gap.

@@ -1,7 +1,20 @@
 # Repository instructions
 
+## Engineering
+
+- Protect correctness and data integrity first. Prioritize measurable savings in runtime, memory and cost. When results are comparable, prefer the simplest solution that is easy to read and maintain.
+- Solve the current problem. Avoid speculative abstractions, unused configuration options and unrelated refactoring.
+- If an edge case would add significant complexity, explain its impact and discuss the trade-offs with the user before implementing it.
+- Use comments to explain non-obvious decisions, constraints and trade-offs. Skip comments that restate the code.
+
+## Testing
+
+- Test observable outcomes, including edge cases, failures and recovery. Avoid coupling tests to implementation steps. Verify performance when it is a requirement.
+- Run focused tests after meaningful changes and broader checks before handoff. Avoid rerunning the full suite after every edit.
+
 ## Changelog
 
-Add a Markdown fragment in `changelog.d/` in the same commit as each user-facing change. Cover changes to behavior, configuration, deployment requirements and the data contract. Use the `changed` type for data contract changes and link to any required migration. Internal refactoring, tests, CI and internal documentation do not need fragments.
-
-Use a unique `+<slug>.<type>.md` filename and write a short English note without a leading bullet. Update `CHANGELOG.md` through Towncrier when preparing a release. See the [changelog workflow](README.md#changelog) for categories and commands.
+- Describe the net user-facing changes since the last published release. Maintain fragments in `changelog.d/` in the same commit as the change. Skip internal refactoring, tests, CI and internal documentation.
+- Use `added` for new features, including the first release. Fold fixes and revisions into the existing fragment. Delete it if the feature is withdrawn before release.
+- Reserve `fixed`, `changed` and `removed` for previously released behavior. Use `changed` for revisions to a published data contract and link to any required migration.
+- Use a unique `+<slug>.<type>.md` filename and a short English note without a leading bullet. Update `CHANGELOG.md` only through [Towncrier](README.md#changelog) at release time.

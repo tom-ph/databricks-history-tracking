@@ -1,1 +1,1 @@
-`ensure_tables` creates `table_commits`, `collector_state`, `collector_events` and `collector_runs` in an existing schema. It checks each table's `history_tracking.schema_version` property and stops on an incompatible version.
+The collector creates four [destination tables](README.md#data-model) in an existing schema. It checks each table's `history_tracking.schema_version` property and requires schema version 3 before writing.

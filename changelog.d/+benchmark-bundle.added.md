@@ -1,1 +1,1 @@
-Deploy the benchmark suite from `scripts/benchmark/` without GitHub access from the workspace. Two unscheduled serverless jobs share a locally built wheel, configurable job tags and an optional usage policy. The default action previews the plan.
+A separate [benchmark bundle](scripts/benchmark/README.md) compares history reads on 100, 1,000 or 9,900 synthetic tables. It previews the plan by default, validates results and can report serverless usage per trial.

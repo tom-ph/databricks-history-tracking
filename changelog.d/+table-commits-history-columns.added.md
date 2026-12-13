@@ -1,1 +1,1 @@
-`table_commits` stores the known columns of `DESCRIBE HISTORY` alongside the table ID, name, collection time and run ID. The writer ignores extra history fields and fills missing optional fields with null.
+`table_commits` stores `DESCRIBE HISTORY` fields, the full table name, collection time and run ID. Merging on `(table_id, version)` prevents duplicate commits when a run is retried.
