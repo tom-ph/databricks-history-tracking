@@ -12,48 +12,51 @@ from databricks_history_tracking.core.schema import (
     COLLECTOR_STATE,
     TABLE_COMMITS,
 )
+from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import Destination
 
 pytest.importorskip("pyspark")
 pytestmark = pytest.mark.spark
 
 
-def test_collect_then_recover_and_resume(spark, new_schema):
-    """Run the full pipeline with local metadata, real Delta logs and a fake SDK."""
+@pytest.fixture
+def local_collector(spark, new_schema):
+    """Run the collector against Delta with a local snapshot of UC metadata per run."""
     catalog = "spark_catalog"
     source = new_schema("src")
     metadata = new_schema("metadata")
     destination = Destination(catalog, new_schema("dest"))
-    names = ("orders", "customers", "missing")
 
-    def create_metadata(name, columns, rows):
+    def set_metadata(name, columns, rows):
         ddl = ", ".join(f"{column} STRING" for column in columns.split())
         frame = spark.createDataFrame(rows, schema=ddl)
-        frame.write.format("delta").saveAsTable(f"{catalog}.{metadata}.{name}")
+        frame.write.format("delta").mode("overwrite").saveAsTable(f"{catalog}.{metadata}.{name}")
 
-    create_metadata(
-        "tables",
-        "table_catalog table_schema table_name data_source_format",
-        [(catalog, source, name, "DELTA") for name in names],
-    )
-    create_metadata("catalog_tags", "catalog_name tag_name tag_value", [])
-    create_metadata(
+    set_metadata("catalog_tags", "catalog_name tag_name tag_value", [])
+    set_metadata(
         "schema_tags",
         "catalog_name schema_name tag_name tag_value",
         [(catalog, source, "history_tracking", "full")],
     )
-    create_metadata(
-        "table_tags",
-        "catalog_name schema_name table_name tag_name tag_value",
-        [(catalog, source, "orders", "history_tracking", "Full")],
-    )
-    tables = Mock()
-    tables.list.return_value = [SimpleNamespace(name=name, table_id=f"id-{name}") for name in names]
-    for name in names[:2]:
-        spark.sql(f"CREATE TABLE {catalog}.{source}.{name} (id INT) USING DELTA")
-    spark.sql(f"INSERT INTO {catalog}.{source}.orders VALUES (1)")
 
-    def run():
+    def run(ids, *, tags=None):
+        set_metadata(
+            "tables",
+            "table_catalog table_schema table_name data_source_format",
+            [(catalog, source, name, "DELTA") for name in ids],
+        )
+        set_metadata(
+            "table_tags",
+            "catalog_name schema_name table_name tag_name tag_value",
+            [
+                (catalog, source, name, "history_tracking", value)
+                for name, value in (tags or {}).items()
+            ],
+        )
+        tables = Mock()
+        tables.list.return_value = [
+            SimpleNamespace(name=name, table_id=table_id) for name, table_id in ids.items()
+        ]
         return run_collector(
             spark,
             destination,
@@ -66,7 +69,17 @@ def test_collect_then_recover_and_resume(spark, new_schema):
     def rows(spec):
         return spark.table(destination.table(spec).quoted).collect()
 
-    first = run()
+    return source, run, rows
+
+
+def test_collect_then_recover_and_resume(spark, local_collector):
+    source, run, rows = local_collector
+    ids = {name: f"id-{name}" for name in ("orders", "customers", "missing")}
+    for name in ("orders", "customers"):
+        spark.sql(f"CREATE TABLE {source}.{name} (id INT) USING DELTA")
+    spark.sql(f"INSERT INTO {source}.orders VALUES (1)")
+
+    first = run(ids, tags={"orders": "Full"})
     assert first.metrics.tables_collected == 2
     assert first.metrics.commits_collected == 3
     assert [name.table for name in first.failures] == ["missing"]
@@ -76,9 +89,9 @@ def test_collect_then_recover_and_resume(spark, new_schema):
     assert states["id-missing"].consecutive_failures == 1
     assert states["id-orders"].last_version == 1
 
-    spark.sql(f"CREATE TABLE {catalog}.{source}.missing (id INT) USING DELTA")
-    spark.sql(f"INSERT INTO {catalog}.{source}.orders VALUES (2)")
-    second = run()
+    spark.sql(f"CREATE TABLE {source}.missing (id INT) USING DELTA")
+    spark.sql(f"INSERT INTO {source}.orders VALUES (2)")
+    second = run(ids, tags={"orders": "Full"})
     assert second.failures == {}
     assert second.metrics.tables_checked == 3
     assert second.metrics.tables_up_to_date == 1
@@ -106,3 +119,104 @@ def test_collect_then_recover_and_resume(spark, new_schema):
     assert runs[first.run_id].status == "PARTIAL"
     assert runs[second.run_id].status == "SUCCESS"
     assert runs[second.run_id].history_reads == second.metrics.history_reads
+
+
+def test_rename_preserves_history_and_recreation_starts_a_new_identity(spark, local_collector):
+    source, run, rows = local_collector
+
+    def table_id(name):
+        # Use the Delta log's ID as a stand-in for the SDK's stable Unity Catalog ID.
+        return spark.sql(f"DESCRIBE DETAIL {source}.{name}").first().id
+
+    spark.sql(f"CREATE TABLE {source}.orders (id INT) USING DELTA")
+    original = table_id("orders")
+    first = run({"orders": original})
+
+    spark.sql(f"ALTER TABLE {source}.orders RENAME TO {source}.sales")
+    spark.sql(f"INSERT INTO {source}.sales VALUES (1)")
+    assert table_id("sales") == original
+    renamed = run({"sales": original})
+
+    spark.sql(f"DROP TABLE {source}.sales")
+    spark.sql(f"CREATE TABLE {source}.sales (id INT) USING DELTA")
+    replacement = table_id("sales")
+    assert replacement != original
+    recreated = run({"sales": replacement})
+
+    assert sorted((r.table_name, r.version, r.table_id, r.run_id) for r in rows(TABLE_COMMITS)) == [
+        ("orders", 0, original, first.run_id),
+        ("sales", 0, replacement, recreated.run_id),
+        ("sales", 1, original, renamed.run_id),
+    ]
+    assert sorted(
+        (r.last_version, r.table_id, r.table_name, r.run_id) for r in rows(COLLECTOR_STATE)
+    ) == [
+        (0, replacement, "sales", recreated.run_id),
+        (1, original, "sales", renamed.run_id),
+    ]
+    assert not rows(COLLECTOR_EVENTS)
+
+
+def test_disabled_and_unreadable_tables_catch_up_after_recovery(
+    spark, local_collector, monkeypatch
+):
+    source, run, rows = local_collector
+    ids = {name: f"id-{name}" for name in ("healthy", "paused", "restricted")}
+    for name in ids:
+        spark.sql(f"CREATE TABLE {source}.{name} (id INT) USING DELTA")
+    first = run(ids)
+    initial = {r.table_name: r for r in rows(COLLECTOR_STATE)}
+
+    for name in ids:
+        spark.sql(f"INSERT INTO {source}.{name} VALUES (1)")
+
+    # Keep the table visible to discovery but deny history reads, including grouped SQL.
+    restricted = TableName("spark_catalog", source, "restricted")
+    sql = spark.sql
+
+    def deny_history(statement, *args, **kwargs):
+        if f"DESCRIBE HISTORY {restricted.quoted}" in statement:
+            raise PermissionError("history access denied")
+        return sql(statement, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spark, "sql", deny_history)
+        partial = run(ids, tags={"paused": "disabled"})
+
+    assert set(partial.failures) == {restricted}
+    states = {r.table_name: r for r in rows(COLLECTOR_STATE)}
+    assert states["paused"] == initial["paused"]
+    failed = states["restricted"]
+    assert failed.last_version == 0
+    assert failed.last_success_at == initial["restricted"].last_success_at
+    assert failed.consecutive_failures == 1 and "access denied" in failed.last_error
+
+    for name in ("restricted", "paused"):
+        spark.sql(f"INSERT INTO {source}.{name} VALUES (2)")
+    recovered = run(ids)
+
+    runs = {r.run_id: r for r in rows(COLLECTOR_RUNS)}
+    assert runs[first.run_id].status == "SUCCESS"
+    assert runs[partial.run_id].status == "PARTIAL"
+    assert runs[partial.run_id].tables_checked == 2
+    assert runs[partial.run_id].tables_failed == 1
+    assert runs[recovered.run_id].status == "SUCCESS"
+    assert runs[recovered.run_id].commits_collected == 4
+    assert sorted((r.table_name, r.version, r.run_id) for r in rows(TABLE_COMMITS)) == [
+        ("healthy", 0, first.run_id),
+        ("healthy", 1, partial.run_id),
+        ("paused", 0, first.run_id),
+        ("paused", 1, recovered.run_id),
+        ("paused", 2, recovered.run_id),
+        ("restricted", 0, first.run_id),
+        ("restricted", 1, recovered.run_id),
+        ("restricted", 2, recovered.run_id),
+    ]
+    final = rows(COLLECTOR_STATE)
+    assert {r.table_name: r.last_version for r in final} == {
+        "healthy": 1,
+        "paused": 2,
+        "restricted": 2,
+    }
+    assert all(r.last_error is None and r.consecutive_failures == 0 for r in final)
+    assert not rows(COLLECTOR_EVENTS)
