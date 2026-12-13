@@ -1,1 +1,1 @@
-The collector rechecks incomplete grouped histories one table at a time before reporting gaps or advancing checkpoints.
+The collector rechecks incomplete grouped histories one table at a time before reporting gaps or advancing checkpoints. Benchmark errors and reports show the actual and expected counts for failed checks.

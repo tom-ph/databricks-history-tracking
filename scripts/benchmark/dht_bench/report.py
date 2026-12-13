@@ -8,6 +8,21 @@ from pathlib import Path
 from statistics import median
 
 
+def count_mismatch(result, tables, expected_new):
+    """Explain failed checks both at run time and when reopening an older archive."""
+    expected = {
+        "tables_checked": tables,
+        "tables_failed": 0,
+        "commits_collected": expected_new,
+        "gaps_detected": 0,
+    }
+    return ", ".join(
+        f"{key}={result[key]} (expected {value})"
+        for key, value in expected.items()
+        if result[key] != value
+    )
+
+
 class Archive:
     """One file per event. Volume filesystems need no random writes or appends."""
 
@@ -95,6 +110,13 @@ def summarize(records, usage=None, unit_price=None):
             if cost is not None and workload in ("daily", "hourly")
             else None,
         )
+        failed = next((r for r in group if r.get("error")), None)
+        if failed:
+            error = failed["error"]
+            if error == "Unexpected table, error, gap or commit counts":
+                # Older suites saved all the counters but only a generic failure message.
+                error = count_mismatch(failed, config["tables"], failed["expected_new"]) or error
+            rows[key]["validation_error"] = error
         if complete:
             for field in (
                 "job_s",
@@ -105,6 +127,8 @@ def summarize(records, usage=None, unit_price=None):
                 "rows",
                 "pickle_bytes",
                 "extra_log_requests",
+                "groups",
+                "standalone",
                 "group_errors",
             ):
                 if all(g.get(field) is not None for g in group):

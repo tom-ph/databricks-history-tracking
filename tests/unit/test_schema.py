@@ -51,6 +51,11 @@ class TestTableSpec:
     def test_table_without_clustering(self):
         assert "CLUSTER BY" not in COLLECTOR_STATE.create_statement("t")
 
+    def test_strict_create_requires_a_new_table(self):
+        assert COLLECTOR_STATE.create_statement("t", if_not_exists=False).startswith(
+            "CREATE TABLE t ("
+        )
+
     def test_dataframe_schema_has_no_constraints(self):
         schema = TABLE_COMMITS.dataframe_schema()
 

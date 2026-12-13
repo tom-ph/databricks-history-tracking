@@ -83,11 +83,12 @@ class TableSpec:
                 return column
         raise KeyError(name)
 
-    def create_statement(self, qualified_name: str) -> str:
-        """``CREATE TABLE IF NOT EXISTS`` statement for this table."""
+    def create_statement(self, qualified_name: str, *, if_not_exists: bool = True) -> str:
+        """Build the DDL. Set if_not_exists=False to fail on a name collision."""
+        clause = " IF NOT EXISTS" if if_not_exists else ""
         columns = ",\n  ".join(column.ddl() for column in self.columns)
         clauses = [
-            f"CREATE TABLE IF NOT EXISTS {qualified_name} (\n  {columns}\n)",
+            f"CREATE TABLE{clause} {qualified_name} (\n  {columns}\n)",
             "USING DELTA",
         ]
         if self.cluster_by:

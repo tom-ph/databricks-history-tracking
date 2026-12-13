@@ -1,0 +1,1 @@
+Deploy the benchmark suite from `scripts/benchmark/` without GitHub access from the workspace. Two unscheduled serverless jobs share a locally built wheel, configurable job tags and an optional usage policy. The default action previews the plan.

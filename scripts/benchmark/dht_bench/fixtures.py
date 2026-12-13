@@ -1,33 +1,44 @@
-"""Synthetic managed Delta tables in a fresh schema, never real catalog tags."""
+"""Synthetic managed Delta tables in an existing test schema or a temporary schema."""
 
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from itertools import islice
+from threading import Lock
 from uuid import uuid4
 
 from databricks_history_tracking.core.schema import ALL_TABLES, COLLECTOR_STATE, TABLE_COMMITS
 from databricks_history_tracking.core.sql import TableName, quote, string_literal
-from databricks_history_tracking.core.store import Destination, ensure_tables
+from databricks_history_tracking.core.store import Destination
 
 from .plan import Budget, Plan
+from .report import count_mismatch
 
 
 @contextmanager
-def sandbox(spark, catalog: str, plan: Plan, budget: Budget):
+def sandbox(spark, catalog: str, plan: Plan, budget: Budget, *, schema: str = ""):
     if not catalog or not catalog.strip() or "." in catalog:
-        raise ValueError("Supply the name of a dedicated benchmark catalog")
-    schema = f"dht_bench_{uuid4().hex}"
-    data = Dataset(spark, Destination(catalog, schema), plan, budget)
+        raise ValueError("Supply the name of an existing catalog")
+    if schema and (not schema.strip() or "." in schema):
+        raise ValueError("Supply the test schema name separately from the catalog")
+    dest = Destination(catalog, schema or f"dht_bench_{uuid4().hex}")
+    data = Dataset(spark, dest, plan, budget)
     budget.remaining()
-    # No IF NOT EXISTS. Cleanup is reached only if we created the schema.
-    spark.sql(f"CREATE SCHEMA {data.namespace}")
+    if schema:
+        objects = spark.sql(f"SHOW TABLES IN {data.namespace}")
+        plan.check_capacity(existing=objects.where("NOT isTemporary").count())
+    else:
+        # Enter the cleanup block only after exclusive creation succeeds.
+        spark.sql(f"CREATE SCHEMA {data.namespace}")
     try:
-        print(f"Temporary benchmark schema {data.namespace}", flush=True)
+        print(f"Benchmark schema {data.namespace}", flush=True)
         yield data
     finally:
-        spark.sql(f"DROP SCHEMA {data.namespace} CASCADE")
+        if schema:
+            data.cleanup()
+        else:
+            spark.sql(f"DROP SCHEMA {data.namespace} CASCADE")
 
 
 class Dataset:
@@ -39,6 +50,9 @@ class Dataset:
         self.namespace = f"{quote(dest.catalog)}.{quote(dest.schema)}"
         self.heads = {f"t{i:05}": 0 for i in range(plan.tables)}
         self.ids = {}
+        self._created_tables = set()
+        self._created_views = []
+        self._lock = Lock()
 
     def table(self, name):
         return TableName(self.dest.catalog, self.dest.schema, name).quoted
@@ -53,7 +67,36 @@ class Dataset:
             while batch := list(islice(incoming, self.plan.setup_workers)):
                 list(pool.map(work, batch))
 
-    def create(self, tables):
+    def _create_table(self, name, statement):
+        self.sql(statement)
+        with self._lock:
+            self._created_tables.add(name)
+
+    def cleanup(self):
+        """Only drop objects whose CREATE succeeded, even when setup timed out."""
+        failures = []
+
+        def drop(kind, name):
+            try:
+                self.spark.sql(f"DROP {kind} IF EXISTS {self.table(name)}")
+            except Exception as exc:
+                with self._lock:
+                    failures.append((name, exc))
+
+        if "schema_tags" in self._created_views:
+            drop("VIEW", "schema_tags")
+        self._parallel(lambda name: drop("TABLE", name), self._created_tables)
+        # The first view prevents a second suite from entering until cleanup finishes.
+        for name in reversed(self._created_views):
+            if name != "schema_tags":
+                drop("VIEW", name)
+        if failures:
+            name, exc = failures[0]
+            raise RuntimeError(
+                f"Failed to clean up {len(failures)} objects including {self.table(name)}"
+            ) from exc
+
+    def create(self, tables, suite_id):
         # Four scoped views feed the real discovery query without reading unrelated schemas.
         catalog = string_literal(self.dest.catalog)
         schema = string_literal(self.dest.schema)
@@ -66,19 +109,29 @@ class Dataset:
             "catalog_tags": "SELECT '' catalog_name, '' tag_name, '' tag_value WHERE false",
             "schema_tags": (
                 f"SELECT {catalog} catalog_name, {schema} schema_name, "
-                "'history_tracking' tag_name, 'full' tag_value"
+                "'history_tracking' tag_name, 'full' tag_value, "
+                f"{string_literal(suite_id)} benchmark_suite_id"
             ),
             "table_tags": (
                 "SELECT '' catalog_name, '' schema_name, '' table_name, "
                 "'' tag_name, '' tag_value WHERE false"
             ),
         }
-        for name, query in views.items():
-            self.sql(f"CREATE VIEW {self.table(name)} AS {query}")
-        ensure_tables(self.spark, self.dest)
+
+        def create_view(name):
+            self.sql(f"CREATE VIEW {self.table(name)} AS {views[name]}")
+            self._created_views.append(name)
+
+        create_view("tables")
+        create_view("catalog_tags")
+        create_view("table_tags")
+        for spec in ALL_TABLES:
+            # The normal collector reuses existing tables. Benchmarks must never adopt them.
+            statement = spec.create_statement(self.table(spec.name), if_not_exists=False)
+            self._create_table(spec.name, statement)
 
         def create_source(name):
-            self.sql(f"CREATE TABLE {self.table(name)} (id INT) USING DELTA")
+            self._create_table(name, f"CREATE TABLE {self.table(name)} (id INT) USING DELTA")
 
         self._parallel(create_source, self.heads)
         listing = tables.list(
@@ -91,6 +144,8 @@ class Dataset:
         self.ids = {r.name: r.table_id for r in listing if r.name in self.heads and r.table_id}
         if len(set(self.ids.values())) != self.plan.tables:
             raise RuntimeError("Incomplete or ambiguous synthetic table IDs")
+        # Publish the worker's suite marker only after all tables belong to this run.
+        create_view("schema_tags")
 
     def change(self, deltas):
         """Generate exactly one log entry per change. Check the real heads independently."""
@@ -115,9 +170,15 @@ class Dataset:
 
     def snapshot(self, label):
         for spec in (TABLE_COMMITS, COLLECTOR_STATE):
-            seed = self.table(f"seed_{label}_{spec.name}")
-            self.sql(f"DROP TABLE IF EXISTS {seed}")
-            self.sql(f"CREATE TABLE {seed} USING DELTA AS SELECT * FROM {self.table(spec.name)}")
+            name = f"seed_{label}_{spec.name}"
+            seed = self.table(name)
+            source = self.table(spec.name)
+            if name in self._created_tables:
+                self.sql(f"INSERT OVERWRITE TABLE {seed} SELECT * FROM {source}")
+            else:
+                self._create_table(
+                    name, f"CREATE TABLE {seed} USING DELTA AS SELECT * FROM {source}"
+                )
 
     def restore(self, label=None):
         for spec in ALL_TABLES:
@@ -129,13 +190,8 @@ class Dataset:
 
     def check(self, result, expected_new):
         """A fresh synthetic log contains all integer versions from zero through its head."""
-        if (
-            result["tables_failed"]
-            or result["gaps_detected"]
-            or result["tables_checked"] != self.plan.tables
-            or result["commits_collected"] != expected_new
-        ):
-            return "Unexpected table, error, gap or commit counts"
+        if error := count_mismatch(result, self.plan.tables, expected_new):
+            return error
         expected = {self.ids[name]: head for name, head in self.heads.items()}
         commits = self.sql(
             f"SELECT table_id, min(version) lo, max(version) hi, count(*) n, "

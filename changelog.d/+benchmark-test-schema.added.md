@@ -1,0 +1,1 @@
+Set `schema` in the benchmark bundle or notebook to use a pre-created test schema in an existing catalog. Cleanup preserves the schema and removes only objects created by the suite. Leaving `schema` empty keeps the temporary schema behavior.

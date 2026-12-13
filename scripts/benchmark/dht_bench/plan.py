@@ -9,6 +9,7 @@ from time import monotonic
 BATCHES = {"A": 1, "B": 1, "C": 4, "D": 16, "E": 32}
 WORKLOADS = ("first", "idle", "mixed", "small", "busy", "catchup", "cadence")
 MODES = ("INLINE", "STANDARD", "PERFORMANCE_OPTIMIZED")
+SCHEMA_OBJECT_LIMIT = 10_000
 
 
 @dataclass(frozen=True)
@@ -51,10 +52,32 @@ class Plan:
                 raise ValueError("Duplicate benchmark option")
         if not self.workers or any(not 1 <= w <= 32 for w in (*self.workers, self.setup_workers)):
             raise ValueError("Worker counts must be between 1 and 32")
-        if min(self.repeats, self.minutes, self.depth) < 1 or not 1 <= self.tables <= 10_000:
-            raise ValueError("Use 1..10000 tables and positive repeats, minutes and depth")
+        if min(self.tables, self.repeats, self.minutes, self.depth) < 1:
+            raise ValueError("Use positive tables, repeats, minutes and depth")
         if not 0 <= self.padding <= 16_384 or not 1 <= self.active_percent <= 100:
             raise ValueError("Invalid metadata padding or active percentage")
+        self.check_capacity()
+
+    @property
+    def schema_objects(self) -> int:
+        """Peak table and view count. Preview runs before the collector wheel is loaded."""
+        collector_tables = 4
+        discovery_views = 4
+        # Each snapshot holds commits and state. Reuse step across workloads and passes.
+        step = 2 if any(w != "first" for w in self.workloads) else 0
+        day = 2 if "cadence" in self.workloads else 0
+        return self.tables + collector_tables + discovery_views + step + day
+
+    def check_capacity(self, existing: int = 0) -> None:
+        needed = self.schema_objects
+        if existing + needed > SCHEMA_OBJECT_LIMIT:
+            overhead = needed - self.tables
+            available = max(0, SCHEMA_OBJECT_LIMIT - existing - overhead)
+            raise ValueError(
+                f"Schema quota exceeded: {existing} existing + {self.tables} sources + "
+                f"{overhead} support objects = {existing + needed} (limit {SCHEMA_OBJECT_LIMIT}). "
+                f"At most {available} source tables fit. Reduce options.tables."
+            )
 
     def trials(self, repeat: int):
         # Keep worker counts ascending and vary the method order on each pass.
@@ -76,7 +99,7 @@ class Plan:
 PROFILES = {
     "smoke": Plan(100, "ABD", (4,), ("mixed",), 1, 30),
     "comparison": Plan(1000, "ABCDE", (1, 4, 8, 16, 32), WORKLOADS[:-1], 3, 240),
-    "scale": Plan(10_000, "BD", (8,), ("idle", "mixed"), 2, 360),
+    "scale": Plan(9_900, "BD", (8,), ("idle", "mixed"), 2, 360),
 }
 
 

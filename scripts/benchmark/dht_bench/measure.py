@@ -16,6 +16,7 @@ from types import SimpleNamespace
 from databricks_history_tracking.collector import run_collector
 from databricks_history_tracking.core.incremental import DEFAULT_MARGIN
 from databricks_history_tracking.core.schema import COLLECTOR_STATE
+from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import Destination
 
 from .plan import BATCHES, Trial
@@ -128,8 +129,14 @@ class ObservedSession:
         return self.spark.sql(statement)
 
 
-def measure(spark, tables, catalog: str, schema: str, trial: Trial) -> dict:
-    if not re.fullmatch(r"dht_bench_[a-f0-9]{32}", schema):
+def measure(spark, tables, catalog: str, schema: str, trial: Trial, *, suite_id="") -> dict:
+    if suite_id:
+        # A stale worker must never write to a different suite or a real collector.
+        marker = TableName(catalog, schema, "schema_tags").quoted
+        row = spark.sql(f"SELECT benchmark_suite_id FROM {marker} LIMIT 1").first()
+        if not row or row.benchmark_suite_id != suite_id:
+            raise ValueError("Benchmark schema does not belong to this suite")
+    elif not re.fullmatch(r"dht_bench_[a-f0-9]{32}", schema):
         raise ValueError("Expected an isolated benchmark schema")
     dest = Destination(catalog, schema)
     session = ObservedSession(spark, dest, trial.method)

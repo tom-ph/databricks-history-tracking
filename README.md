@@ -2,7 +2,7 @@
 
 Keep the Delta commit history of many tables in one place. Query changes across a schema or catalog long after the source logs expire.
 
-> **Pre-alpha · v0.1 in development.** The serverless job and Python collector have passed local checks. Deployment, Unity Catalog permissions and billing attribution still need validation on Databricks.
+> **Pre-alpha · v0.1 in development.** The collector passed [benchmarks on Databricks serverless](#benchmarks). We still need to verify the daily job's deployment, its service principal's Unity Catalog permissions and billing attribution.
 
 ## Why
 
@@ -339,14 +339,20 @@ Review the generated notes and fragment deletions. Commit them with `pyproject.t
 
 ## Benchmarks
 
-The [Databricks benchmark suite](scripts/benchmark/README.md) lives in `scripts/benchmark/`, outside the collector wheel. Its notebook starts in preview mode. It can compare history reads on synthetic Delta tables, replay a day of changes and attribute serverless job usage when billing data is available. The profiles cover 100, 1,000 and 10,000 tables. CI runs only local checks with small fixtures.
+The [benchmark suite](scripts/benchmark/README.md#deploy-the-benchmark-bundle) has a separate [bundle](scripts/benchmark/databricks.yml). Deploy it from `scripts/benchmark/` to build the collector wheel locally and upload the benchmark notebooks and modules to the workspace. Neither job needs GitHub access. Both are unscheduled and have their own cost settings, independent of the daily collector.
+
+Use an existing catalog and [prepare a test schema](scripts/benchmark/README.md#prepare-a-test-schema). Set `schema` to reuse it across runs. Leaving it empty lets the benchmark create a temporary schema per suite.
+
+The default action previews three measurements on 100 synthetic tables. An explicit `action=run` creates the test data. The suite can compare history reads on 100, 1,000 or 9,900 tables, replay a day of changes and attribute serverless usage per trial. CI runs local checks with small fixtures.
+
+We ran the [scale example](scripts/benchmark/README.md#profiles-and-cost-controls) on Databricks serverless (`PERFORMANCE_OPTIMIZED`) with 9,900 synthetic Delta tables in Unity Catalog. All 15 configurations passed the commit and checkpoint checks for the `mixed` workload. All nine configurations that grouped `DESCRIBE HISTORY` queries with `UNION ALL` completed without group errors. The collector still rechecked individual tables when a group returned incomplete history.
 
 ## Limitations
 
 - Commits that expired before they were saved cannot be recovered from the source log.
 - A first load can bring the full retained history of several tables into driver memory concurrently. Lower `parallelism` to reduce peak memory. The write batch size controls MERGE size only.
 - Raw operation parameters can include sensitive predicate values. Restrict access to the destination tables.
-- The tests cover local Spark with Delta Lake. Grouped history syntax, throughput and memory use on Databricks serverless with Unity Catalog still need workspace validation.
+- The scale benchmark ran each configuration once. Throughput and peak Python memory use may differ on serverless Standard, during first loads or when catching up on long histories. Billing data was incomplete, so the cost comparison remains open.
 
 ## Roadmap
 

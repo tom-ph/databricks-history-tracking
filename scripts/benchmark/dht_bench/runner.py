@@ -13,7 +13,16 @@ from .selection import Shadow, observe_lineage
 
 
 def run_suite(
-    spark, tables, catalog: str, plan: Plan, *, submit=None, lineage_view=None, save=None
+    spark,
+    tables,
+    catalog: str,
+    plan: Plan,
+    *,
+    schema: str = "",
+    submit=None,
+    lineage_view=None,
+    save=None,
+    coordinator=None,
 ):
     """Emit one JSON-compatible record at a time, retaining partial results on timeout."""
     if set(plan.modes) - {"INLINE"} and submit is None:
@@ -30,13 +39,23 @@ def run_suite(
             save(record)
         records.append(record)
 
-    emit("plan", config=asdict(plan), catalog=catalog, measurements=plan.measurements)
+    emit(
+        "plan",
+        config=asdict(plan),
+        catalog=catalog,
+        measurements=plan.measurements,
+        coordinator=coordinator,
+    )
     try:
-        with sandbox(spark, catalog, plan, budget) as data:
-            emit("setup", schema=data.dest.schema)
-            data.create(tables)
+        with sandbox(spark, catalog, plan, budget, schema=schema) as data:
+            emit("setup", schema=data.dest.schema, temporary_schema=not schema)
+            data.create(tables, suite_id)
+            # A user-provided schema needs proof that the current suite owns the fixtures.
+            scope = {"suite_id": suite_id} if schema else {}
             # Establish a common starting point for every method, including A.
-            seed = measure(spark, tables, catalog, data.dest.schema, Trial("B", 8, "INLINE"))
+            seed = measure(
+                spark, tables, catalog, data.dest.schema, Trial("B", 8, "INLINE"), **scope
+            )
             error = data.check(seed, plan.tables)
             if error:
                 raise RuntimeError(f"Invalid initial fixture: {error}")
@@ -48,9 +67,11 @@ def run_suite(
                         remaining = budget.remaining()
                         started_at = datetime.now(timezone.utc).isoformat()
                         if trial.mode == "INLINE":
-                            result = measure(spark, tables, catalog, data.dest.schema, trial)
+                            result = measure(
+                                spark, tables, catalog, data.dest.schema, trial, **scope
+                            )
                         else:
-                            result = submit(data.dest, trial, remaining)
+                            result = submit(data.dest, trial, remaining, **scope)
                         error = data.check(result, expected)
                         grouped = BATCHES[trial.method] > 1
                         eligible = not error and (not grouped or result["path"] == "grouped")

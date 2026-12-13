@@ -1,12 +1,9 @@
 """Resolve the real bundle with a local stand-in for the workspace. Never deploy."""
 
 import json
-import os
 import shutil
 import subprocess
 import sys
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -18,38 +15,8 @@ ROOT = Path(__file__).resolve().parents[2]
 PRINCIPAL = "00000000-0000-0000-0000-000000000001"
 
 
-class Workspace(BaseHTTPRequestHandler):
-    def do_GET(self):
-        path = self.path.partition("?")[0]
-        if path == "/api/2.0/preview/scim/v2/Me":
-            response = {"id": "123", "userName": "test@example.com", "active": True}
-        elif path == "/api/2.0/workspace/get-status":
-            response = {"object_type": "DIRECTORY"}
-        else:
-            self.send_error(404)
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.end_headers()
-        self.wfile.write(json.dumps(response).encode())
-
-
-@pytest.fixture(scope="module")
-def host():
-    if not shutil.which("databricks"):
-        pytest.skip("Databricks CLI is required for offline bundle validation")
-    with ThreadingHTTPServer(("127.0.0.1", 0), Workspace) as server:
-        thread = threading.Thread(target=server.serve_forever)
-        thread.start()
-        try:
-            yield f"http://127.0.0.1:{server.server_port}"
-        finally:
-            server.shutdown()
-            thread.join()
-
-
 @pytest.fixture
-def validate(tmp_path, host):
+def validate(tmp_path, cli_env):
     # Isolate variable overrides, state, credentials and Git settings from local installations.
     config = (ROOT / "databricks.yml").read_text()
     venv = Path(sys.prefix).as_posix()
@@ -59,17 +26,6 @@ def validate(tmp_path, host):
     shutil.copytree(ROOT / "resources", tmp_path / "resources")
     for name in ("README.md", "LICENSE", "pyproject.toml"):
         shutil.copyfile(ROOT / name, tmp_path / name)
-    env = {k: v for k, v in os.environ.items() if not k.startswith(("DATABRICKS_", "BUNDLE_VAR_"))}
-    env.update(
-        HOME=str(tmp_path),
-        USERPROFILE=str(tmp_path),
-        XDG_CONFIG_HOME=str(tmp_path),
-        NO_PROXY="127.0.0.1",
-        DATABRICKS_HOST=host,
-        DATABRICKS_AUTH_TYPE="pat",
-        DATABRICKS_TOKEN="fake-local-token",
-        DATABRICKS_CONFIG_FILE=os.devnull,
-    )
 
     def run(target="dev", *, error=None, **variables):
         values = {
@@ -84,7 +40,7 @@ def validate(tmp_path, host):
         result = subprocess.run(
             ["databricks", "bundle", "validate", "--strict", "-t", target, "-o", "json"],
             cwd=tmp_path,
-            env=env,
+            env=cli_env,
             capture_output=True,
             text=True,
             timeout=60,

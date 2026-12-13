@@ -6,7 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from scripts.benchmark.dht_bench import runner
-from scripts.benchmark.dht_bench.plan import PROFILES
+from scripts.benchmark.dht_bench.fixtures import sandbox
+from scripts.benchmark.dht_bench.plan import PROFILES, Budget
 from scripts.benchmark.dht_bench.report import Archive, billing, summarize
 
 
@@ -18,10 +19,11 @@ def dataset(monkeypatch):
     data.check.return_value = None
 
     @contextmanager
-    def sandbox(*args):
+    def sandbox(*args, schema):
+        data.dest.schema = schema or "scratch"
         yield data
 
-    def measure(spark, tables, catalog, schema, trial):
+    def measure(spark, tables, catalog, schema, trial, *, suite_id=""):
         return dict(
             **asdict(trial),
             elapsed_s=2 if trial.method == "A" else 1,
@@ -32,6 +34,17 @@ def dataset(monkeypatch):
     monkeypatch.setattr(runner, "sandbox", sandbox)
     monkeypatch.setattr(runner, "measure", measure)
     return data
+
+
+def test_existing_schema_passes_the_current_suite_id_to_worker(dataset):
+    plan = replace(PROFILES["smoke"], methods="B", modes=("STANDARD",))
+    submit = Mock(return_value={"method": "B", "path": "standalone"})
+    records = runner.run_suite(None, None, "test", plan, schema="my_schema", submit=submit)
+    suite_id = records[0]["suite_id"]
+    dataset.create.assert_called_once_with(None, suite_id)
+    assert records[1]["schema"] == "my_schema"
+    assert not records[1]["temporary_schema"]
+    assert submit.call_args.kwargs == {"suite_id": suite_id}
 
 
 def test_replay_report_and_archive(dataset, tmp_path):
@@ -60,7 +73,8 @@ def test_hourly_cost_requires_complete_attribution(dataset):
             elapsed_s=2,
         )
 
-    records = runner.run_suite(None, None, "test", plan, submit=submit)
+    coordinator = {"workspace_id": 123, "job_id": 22, "job_run_id": 99}
+    records = runner.run_suite(None, None, "test", plan, submit=submit, coordinator=coordinator)
     assert dataset.restore.call_count == plan.measurements == 25
     assert sum(r["kind"] == "shadow" for r in records) == 24
     assert any(r["kind"] == "unavailable" for r in records)
@@ -73,6 +87,8 @@ def test_hourly_cost_requires_complete_attribution(dataset):
         SimpleNamespace(run_id=str(i), dbus=2) for i in range(1, 26)
     ]
     dbus = billing(spark, records, 123)
+    query = spark.sql.call_args.args[0]
+    assert "job_run_id IN" in query and "'99'" not in query
     hourly, daily = summarize(records, dbus, 0.5)
     assert hourly["dbus"] == 48 and hourly["cost_30_days"] == 720
     assert daily["dbus"] == 2 and daily["cost_30_days"] == 30
@@ -87,7 +103,41 @@ def test_invalid_result_never_used_as_next_seed(dataset):
     with pytest.raises(RuntimeError, match="missing version"):
         runner.run_suite(None, None, "test", PROFILES["smoke"], save=saved.append)
     assert not saved[-2]["eligible"] and saved[-1]["kind"] == "failed"
+    assert summarize(saved)[0]["validation_error"] == "missing version"
     assert dataset.restore.call_count == 1
+
+
+def test_failed_smoke_reports_mismatches_even_for_old_archives():
+    plan = PROFILES["smoke"]
+    trial = dict(
+        kind="trial",
+        workload="mixed",
+        method="D",
+        mode="PERFORMANCE_OPTIMIZED",
+        workers=4,
+        repeat=0,
+        hour=1,
+        eligible=False,
+        path="grouped",
+        requests=7,
+        groups=7,
+        standalone=0,
+        elapsed_s=76,
+        expected_new=15,
+        tables_checked=100,
+        tables_failed=0,
+        commits_collected=12,
+        gaps_detected=2,
+        error="Unexpected table, error, gap or commit counts",
+    )
+    expected = "commits_collected=12 (expected 15), gaps_detected=2 (expected 0)"
+    with sandbox(Mock(), "test", plan, Budget(1)) as data:
+        assert data.check(trial, trial["expected_new"]) == expected
+
+    (row,) = summarize([dict(kind="plan", config=asdict(plan)), trial, dict(kind="failed")])
+    assert row["validation_error"] == expected
+    assert not row["eligible"] and "fastest" not in row
+    assert row["groups"] == 7 and row["standalone"] == 0
 
 
 def test_optional_lineage_observations_only_use_synthetic_tables(dataset):
