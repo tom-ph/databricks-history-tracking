@@ -163,3 +163,32 @@ def test_prod_requires_explicit_policy_by_default(validate):
 
 def test_reject_too_many_job_tags_before_deployment(validate):
     validate(job_tags={f"key_{i}": "value" for i in range(26)}, error="at most 25 tags")
+
+
+def test_uninstall_commands_forward_target_and_mode(validate, cli_env, tmp_path):
+    validate("prod", usage_policy_id="example-policy")
+    # Replace the cleanup script with a probe. No destructive CLI calls in these tests.
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "uninstall.py").write_text(
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = [os.environ['DATABRICKS_BUNDLE_TARGET'], *sys.argv[1:]]\n"
+        "Path('received.json').write_text(json.dumps(args))\n"
+    )
+    cli_env.update(
+        UV_OFFLINE="1", UV_PROJECT_ENVIRONMENT=sys.prefix, UV_CACHE_DIR=str(tmp_path / "cache")
+    )
+    for key, flags in (
+        ("uninstall_preview", ["--dry-run"]),
+        ("uninstall", []),
+        ("uninstall_keep_tables", ["--keep-tables"]),
+    ):
+        subprocess.run(
+            ["databricks", "bundle", "run", "-t", "prod", key],
+            cwd=tmp_path,
+            env=cli_env,
+            check=True,
+            timeout=60,
+        )
+        assert json.loads((tmp_path / "received.json").read_text()) == ["prod", *flags]

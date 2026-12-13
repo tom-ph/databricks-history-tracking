@@ -52,6 +52,34 @@ The last command starts an optional immediate run. The schedule is active on dep
 
 The same file accepts [collection settings](#many-small-tables) for `parallelism` (8), `history_batch_size` (16) and `write_batch_size` (10,000).
 
+### Uninstall the collector
+
+**Uninstalling deletes the four destination tables by default**, including saved history and checkpoints. Use `uninstall_keep_tables` to preserve `table_commits`, `collector_state`, `collector_events` and `collector_runs` for a later deployment.
+
+Run these commands from the repository root with the same target, CLI profile and bundle variables you used to deploy. The [bundle scripts](databricks.yml) run locally using uv and your CLI credentials. The caller needs permission to remove the bundle and, for the default cleanup, to read and delete its managed Delta tables. Use a dedicated destination for each deployment. Pause the schedule and let active runs finish before removing the collector.
+
+Preview the workspace, job and table actions first. Add `--profile <name>` to each command if you deployed with a named profile.
+
+```bash
+databricks bundle run -t dev uninstall_preview
+```
+
+Choose **one** of the following commands. Review the plan and type the target name when prompted.
+
+```bash
+# Remove the collector and delete its four destination tables
+databricks bundle run -t dev uninstall
+
+# Remove the collector and keep its tables
+databricks bundle run -t dev uninstall_keep_tables
+```
+
+The script checks the deployed job's destination and refuses to proceed during an active run. It uses `databricks bundle destroy` to remove the selected deployment's resources and files. The current bundle owns one scheduled job. The separate benchmark bundle, source tables and tags, destination schema, unrelated tables, service principal and usage policy remain in place.
+
+The default cleanup skips absent tables and checks the collector's schema version property and key columns before removing the bundle. After bundle removal, it checks each table ID again before deletion. If a deletion fails or a table has been replaced, the script stops and lists the remaining names for manual review. A failed bundle removal stops all table deletions. The `uninstall_keep_tables` command makes no table API calls.
+
+For unattended use, run [the underlying script](scripts/uninstall.py) directly with `--yes` to skip confirmation. It accepts `--keep-tables` and `--dry-run`.
+
 ### Configure tags and cost attribution
 
 | Setting | Default | Purpose |

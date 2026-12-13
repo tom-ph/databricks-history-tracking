@@ -1,0 +1,1 @@
+Remove a collector deployment with `databricks bundle run -t dev uninstall`. This deletes the four destination tables by default. Use `uninstall_keep_tables` to retain history and checkpoints or `uninstall_preview` to preview the removal.
