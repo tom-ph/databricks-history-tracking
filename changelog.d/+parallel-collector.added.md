@@ -1,1 +1,1 @@
-`run_collector` reads histories in parallel and batches writes across tables. On compatible runtimes, it groups small history requests and rechecks failed or incomplete results individually before advancing checkpoints.
+`run_collector` defaults to 16 workers with bounded prefetching and batches writes across tables. On compatible runtimes, it groups up to 16 tables per history request and rechecks failed or incomplete results individually before advancing checkpoints.

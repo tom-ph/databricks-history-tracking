@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from concurrent.futures import Future
 from types import SimpleNamespace
 from unittest.mock import Mock
+from weakref import ref
 
 import pytest
 
@@ -158,6 +160,25 @@ def test_failed_attempt_and_retry_share_job_context_but_get_distinct_run_ids(sce
         assert row["job_tags"] == {"Team": "Data"}
 
 
+def test_parallel_releases_consumed_results_while_other_reads_are_ready():
+    def submit(work, item):
+        # Make all reads finish together without relying on thread scheduling.
+        future = Future()
+        future.set_result(work(item))
+        return future
+
+    pool = SimpleNamespace(submit=submit)
+    versions = []
+    previous = None
+    for row in collector._parallel(pool, 3, lambda i: Commit(version=i), range(7)):
+        if previous is not None:
+            assert previous() is None
+        versions.append(row.version)
+        previous = ref(row)
+
+    assert sorted(versions) == list(range(7))
+
+
 def test_many_small_tables_share_queries_and_writes(scenario):
     for i in range(1024):
         head = 10 + i % 4
@@ -182,7 +203,9 @@ def test_many_small_tables_share_queries_and_writes(scenario):
     commits = scenario.rows(TABLE_COMMITS)
     assert all(row["operation"] == f"`main`.`sales`.`{row['table_id']}`" for row in commits)
     assert Counter(row["version"] for row in commits) == {11: 768, 12: 512, 13: 256}
-    assert scenario.rows(COLLECTOR_RUNS)[-1]["status"] == "SUCCESS"
+    run = scenario.rows(COLLECTOR_RUNS)[-1]
+    assert run["status"] == "SUCCESS"
+    assert run["parallelism"] == 16
 
 
 def test_idle_tables_transfer_one_row_each_and_only_refresh_state(scenario):

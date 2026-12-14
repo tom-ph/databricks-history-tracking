@@ -43,7 +43,7 @@ variables:
   tracking_tag_name:
     default: history_tracking
   parallelism:
-    default: 8
+    default: 16
   history_batch_size:
     default: 16
   write_batch_size:

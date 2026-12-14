@@ -75,7 +75,7 @@ def test_daily_serverless_job_and_wheel(validate, tmp_path):
     args = task_args(job)
     assert (args.destination_catalog, args.destination_schema) == ("governance", "history")
     assert (args.workspace_id, args.job_id, args.job_run_id) == ("1", "2", "3")
-    assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (8, 16, 10000)
+    assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (16, 16, 10000)
     assert args.tracking_tag_name == "history_tracking"
     assert "usage_policy_id" not in job and args.usage_policy_id is None
     assert (

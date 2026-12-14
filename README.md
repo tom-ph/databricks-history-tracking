@@ -50,7 +50,7 @@ databricks bundle run -t dev collector
 
 The last command starts an optional immediate run. The schedule is active on deployment. Set `"pause_status": "PAUSED"` to start with manual runs only. To change the schedule, edit the overrides and redeploy to the same target. For example, `"quartz_cron_expression": "0 0 * * * ?"` runs hourly. Use `timezone_id` for the time zone. More frequent runs check every tracked table more often while preserving the same checkpoints.
 
-The same file accepts [collection settings](#many-small-tables) for `parallelism` (8), `history_batch_size` (16) and `write_batch_size` (10,000).
+The same file accepts [collection settings](#many-small-tables) for `parallelism` (16), `history_batch_size` (16) and `write_batch_size` (10,000).
 
 ### Uninstall the collector
 
@@ -147,7 +147,7 @@ result = run_collector(
     spark,
     Destination("governance", "history"),
     tables=WorkspaceClient().tables,
-    parallelism=8,
+    parallelism=16,
     history_batch_size=16,
     write_batch_size=10_000,
 )
@@ -166,7 +166,7 @@ The example shows the defaults. The collector checks every tracked table on each
 
 | Setting | Effect |
 |---|---|
-| `parallelism` | Up to 8 workers share the work of fetching groups and retrying individual tables. |
+| `parallelism` | Up to 16 workers share the work of fetching groups and retrying individual tables. |
 | `history_batch_size` | On compatible runtimes, combine up to 16 bounded `DESCRIBE HISTORY` queries with `UNION ALL` in one SQL request. Set to 1 for standalone requests. |
 | `write_batch_size` | Merge up to 10,000 rows at a time. Also controls how many reads are grouped for ID verification. |
 
@@ -387,7 +387,9 @@ The default action previews three measurements on 100 synthetic tables. An expli
 
 We ran the [scale example](scripts/benchmark/README.md#profiles-and-cost-controls) on Databricks serverless (`PERFORMANCE_OPTIMIZED`) with 9,900 synthetic Delta tables in Unity Catalog. All 15 configurations passed the commit and checkpoint checks for the `mixed` workload. All nine configurations that grouped `DESCRIBE HISTORY` queries with `UNION ALL` completed without group errors. The collector still rechecked individual tables when a group returned incomplete history.
 
-Billing records covered all 15 trials. With the defaults (`parallelism=8`, `history_batch_size=16`), the collector took 1,003 seconds and the worker job used 1.945 DBUs. The fastest trial used 16 workers and groups of 4 tables, taking 657 seconds and consuming 2.234 DBUs. The benchmark-only `LIMIT 1` baseline with 8 workers used the fewest DBUs (1.849) and took 1,051 seconds. These figures include worker notebook overhead and exclude the coordinator.
+Billing records covered all 15 trials. With the current defaults (D16, `parallelism=16`, `history_batch_size=16`), the collector took 716.5 seconds and the worker job used 2.033 DBUs. Compared with 8 workers and the same group size, D16 took 28.6% less time and used 4.5% more DBUs.
+
+The fastest trial used 16 workers and groups of 4 tables, taking 657 seconds and consuming 2.234 DBUs. The benchmark-only `LIMIT 1` baseline with 8 workers used the fewest DBUs (1.849) and took 1,051 seconds. DBU figures include worker notebook overhead and exclude the coordinator.
 
 ## Limitations
 

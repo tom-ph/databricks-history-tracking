@@ -98,8 +98,9 @@ def _parallel(
     pending = {pool.submit(work, item) for item in islice(incoming, workers)}
     while pending:
         done, pending = wait(pending, return_when=FIRST_COMPLETED)
-        for future in done:
-            yield future.result()
+        while done:
+            # Each future keeps its history alive until we drop the reference.
+            yield done.pop().result()
             for item in islice(incoming, 1):
                 pending.add(pool.submit(work, item))
 
@@ -296,7 +297,7 @@ def run_collector(
     destination: Destination,
     *,
     tables: TableLister,
-    parallelism: int = 8,
+    parallelism: int = 16,
     history_batch_size: int = 16,
     write_batch_size: int = 10_000,
     compute_type: str = "serverless",
