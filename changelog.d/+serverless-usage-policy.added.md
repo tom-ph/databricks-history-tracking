@@ -1,1 +1,1 @@
-The collector bundle supports custom job tags and an existing serverless usage policy. The `prod` target requires an explicit policy ID by default. Deployment requires uv and Databricks CLI 1.17.0 or later.
+The collector bundle supports custom job tags and an existing serverless usage policy. The `prod` target requires an explicit policy ID by default.
