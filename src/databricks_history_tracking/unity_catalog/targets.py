@@ -207,5 +207,7 @@ def discover_targets(
             detected_at=detected_at,
         )
         for (scope, name, value), table in invalid.items()
+        # A failed lookup would key this event by name and its retry by ID.
+        if table not in failures
     )
     return Discovery(targets, events, failures)

@@ -132,6 +132,8 @@ For example, set `profile=scale`, `mode=PERFORMANCE_OPTIMIZED` and the following
 
 Start small. Preparing thousands of tables and replaying checkpoints also incurs compute and storage costs. The `minutes` limit stops new work and sets the remaining timeout for each submitted job. An in-flight Spark action or inline collection and cleanup can run past the deadline. The limit is a time budget, with no guarantee on spend. A stopped suite retains partial measurements and makes no recommendation.
 
+If a worker finishes but validation times out or raises an error, the archive keeps its metrics and job run ID with `validation=incomplete` and `eligible=false`. The report shows the interruption in `validation_error` and excludes that trial from recommendations. Budget exhaustion stops the suite. Other validation exceptions fail it.
+
 Use `options` to narrow the matrix before scaling up. This example compares two methods in both [serverless performance modes](https://docs.databricks.com/aws/en/compute/serverless/performance-modes) using four separate job runs.
 
 ```json
@@ -171,7 +173,15 @@ This workload also scores two strategies while the collector continues to check 
 
 The default `INLINE` mode runs in the coordinator session. For per-run DBUs choose `STANDARD` or `PERFORMANCE_OPTIMIZED`. The bundle uses [Jobs `run_now`](https://databricks-sdk-py.readthedocs.io/en/latest/workspace/jobs/jobs.html#databricks.sdk.service.jobs.JobsAPI.run_now) to select the performance target for each worker run. The archive records coordinator IDs in the plan and worker IDs on the individual trials. The DBUs of each worker include notebook overhead and exclude the coordinator, setup, synthetic writes, validation, storage and networking.
 
-With access to [billable usage](https://docs.databricks.com/aws/en/admin/system-tables/jobs-cost), set `billing=on` and reopen the same archive with `action=report` after billing data lands. The report starts no workers. Missing usage remains unknown, including days missing any hourly run. Costs use the supplied unit price in its original currency. The 30-day projection applies only to complete daily and hourly observations. Check billing again after any late adjustments.
+With access to [billable usage](https://docs.databricks.com/aws/en/admin/system-tables/jobs-cost), set `billing=on` and reopen the same archive with `action=report`. The report starts no workers. If the billing query fails, the report includes an availability note. Otherwise, each comparison of worker runs has a `billing_status`.
+
+| Status | Meaning | Reported usage |
+|---|---|---|
+| `missing` | No matching usage is available. | DBUs and costs remain unknown. |
+| `partial` | At least one run or interval is missing, or coverage cannot be verified. | `provisional_dbus` sums all usage published so far across the observed runs. Cost estimates remain empty. |
+| `complete` | Published intervals cover every worker from start to finish, including all 24 runs of an hourly comparison. | `dbus` is the median total per pass. The supplied unit price enables cost estimates and, for daily and hourly comparisons, a 30-day projection. |
+
+Coverage uses the worker start and end times. For older archives it uses the wider submission and wait interval when available. Coverage can be complete before all billing adjustments arrive. Reopen the report to pick up later records.
 
 The archive contains the plan, schema, per-trial metrics, optional selection records and final status. The summary compares medians with A and B at matching worker counts and marks the fastest eligible method and parallelism per mode and workload. The first pass and later passes are separate diagnostics. A pass cannot guarantee a cold cache.
 

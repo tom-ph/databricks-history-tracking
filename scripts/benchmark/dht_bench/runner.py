@@ -72,20 +72,34 @@ def run_suite(
                             )
                         else:
                             result = submit(data.dest, trial, remaining, **scope)
-                        error = data.check(result, expected)
-                        grouped = BATCHES[trial.method] > 1
-                        eligible = not error and (not grouped or result["path"] == "grouped")
-                        emit(
-                            "trial",
+                        measurement = dict(
                             workload=workload,
                             hour=hour,
                             repeat=repeat,
                             max_schedule_delay_hours=delay,
                             started_at=started_at,
-                            eligible=eligible,
-                            error=error,
                             expected_new=expected,
                             **result,
+                        )
+                        try:
+                            error = data.check(result, expected)
+                        except Exception as exc:
+                            # The worker already finished and its run ID is needed for billing.
+                            emit(
+                                "trial",
+                                **measurement,
+                                validation="incomplete",
+                                eligible=False,
+                                error=f"Validation interrupted ({type(exc).__name__})",
+                            )
+                            raise
+                        grouped = BATCHES[trial.method] > 1
+                        emit(
+                            "trial",
+                            **measurement,
+                            validation="failed" if error else "passed",
+                            eligible=not error and (not grouped or result["path"] == "grouped"),
+                            error=error,
                         )
                         if error:
                             # Never promote a corrupt result to the next round's seed.

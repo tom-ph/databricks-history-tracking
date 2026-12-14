@@ -7,12 +7,41 @@ from uuid import uuid4
 import pytest
 
 from scripts.benchmark.dht_bench.plan import Plan
-from scripts.benchmark.dht_bench.report import Archive, summarize
+from scripts.benchmark.dht_bench.report import Archive, billing, summarize
 from scripts.benchmark.dht_bench.runner import run_suite
 from tests.spark.conftest import spark as spark_session  # noqa: F401
 
 pytest.importorskip("pyspark")
 pytestmark = pytest.mark.spark
+
+
+def test_retracted_interval_does_not_complete_billing(spark_session):  # noqa: F811
+    class LocalBilling:
+        def sql(self, query):
+            source = """
+                SELECT '123' AS workspace_id, 'JOBS' AS billing_origin_product,
+                       'DBU' AS usage_unit, DATE '2026-12-13' AS usage_date,
+                       named_struct('job_run_id', id) AS usage_metadata,
+                       timestamp_millis(lo) AS usage_start_time,
+                       timestamp_millis(hi) AS usage_end_time, quantity AS usage_quantity
+                FROM VALUES ('1', 1000, 2000, 2), ('1', 2000, 3000, 4),
+                            ('1', 2000, 3000, -4), ('2', 1000, 3000, 7)
+                AS usage(id, lo, hi, quantity)
+            """
+            return spark_session.sql(query.replace("system.billing.usage", f"({source})"))
+
+    records = [
+        dict(
+            job_run_id=1,
+            workspace_id=123,
+            started_at="2026-12-13T10:00:00+00:00",
+            job_start_ms=1000,
+            job_end_ms=3000,
+        )
+    ]
+    usage = billing(LocalBilling(), records, 123)
+    assert set(usage) == {1}
+    assert usage[1].dbus == 2 and not usage[1].complete
 
 
 def test_checkpoint_replay_and_original_two_request_method(spark_session, tmp_path):  # noqa: F811

@@ -1,1 +1,1 @@
-`collector_events` records history gaps, version regressions and invalid tags. The collector checks missing versions against saved commits for the same table ID, including after an interrupted first load.
+`collector_events` records history gaps, version regressions and invalid tags. The collector checks gaps against saved commits even after an interrupted first load. Invalid table tags on enabled tables are recorded once the table ID is available.

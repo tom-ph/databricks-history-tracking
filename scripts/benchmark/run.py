@@ -115,14 +115,16 @@ def main():
     else:
         raise ValueError("Unknown action")
     usage = None
+    notes = [row for row in records if row["kind"] in ("unavailable", "stopped", "failed")]
     if get("billing") == "on":
         try:
             usage = billing(spark, records, client.get_workspace_id())
         except Exception as exc:
-            print(f"Billing unavailable ({type(exc).__name__})")
+            notes.append(
+                dict(kind="unavailable", reason=f"Billing unavailable ({type(exc).__name__})")
+            )
     summary = summarize(records, usage, price)
     print("Suite", records[0]["suite_id"], records[-1]["kind"])
-    notes = [row for row in records if row["kind"] in ("unavailable", "stopped", "failed")]
     shadow = [row for row in records if row["kind"] == "shadow"]
     if get("coordinator_job_id"):
         return {

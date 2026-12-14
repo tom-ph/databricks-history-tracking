@@ -66,6 +66,13 @@ def submitter(client, directory, wheel, *, worker_job_id=None):
             raise RuntimeError(f"Unexpected performance target for {run.run_id}: {effective}")
         if worker_job_id is not None:
             result["job_id"] = worker_job_id
-        return dict(**result, job_run_id=run.run_id, workspace_id=workspace_id, job_s=elapsed)
+        return dict(
+            **result,
+            job_run_id=run.run_id,
+            workspace_id=workspace_id,
+            job_start_ms=run.start_time,
+            job_end_ms=run.end_time,
+            job_s=elapsed,
+        )
 
     return submit

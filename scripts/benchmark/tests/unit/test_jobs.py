@@ -20,7 +20,9 @@ def client(monkeypatch):
     request = client.jobs.submit.return_value
     client.jobs.run_now.return_value = request
     request.response.run_id = 234
-    request.result.return_value = SimpleNamespace(run_id=234, tasks=[SimpleNamespace(run_id=567)])
+    request.result.return_value = SimpleNamespace(
+        run_id=234, start_time=1000, end_time=3000, tasks=[SimpleNamespace(run_id=567)]
+    )
     client.jobs.get_run_output.return_value.notebook_output.result = json.dumps({"requests": 12})
     return client
 
@@ -42,6 +44,7 @@ def test_one_trial_one_billing_id(client, mode):
     assert task.notebook_task.base_parameters["suite_id"] == "current"
     client.jobs.get_run_output.assert_called_once_with(run_id=567)
     assert result["workspace_id"] == 91 and result["job_run_id"] == 234
+    assert (result["job_start_ms"], result["job_end_ms"]) == (1000, 3000)
     assert result["requests"] == 12
 
 

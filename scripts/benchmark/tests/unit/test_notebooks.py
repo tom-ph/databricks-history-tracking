@@ -118,6 +118,20 @@ def test_report_reuses_archive_and_does_not_repeat_measurements(notebook):
     modules.jobs.submitter.assert_not_called()
 
 
+def test_report_distinguishes_unavailable_billing_from_no_usage(notebook):
+    execute, modules = notebook
+    modules.report.Archive.return_value.load.return_value = [
+        {"suite_id": "past", "kind": "plan"},
+        {"kind": "complete"},
+    ]
+    modules.report.billing.side_effect = PermissionError("denied")
+    result = execute(action="report", suite_id="past", billing="on")
+    assert result["status"] == "complete"
+    assert result["notes"] == [
+        {"kind": "unavailable", "reason": "Billing unavailable (PermissionError)"}
+    ]
+
+
 def test_worker_uses_installed_wheel_and_returns_one_measurement(notebook):
     execute, modules = notebook
     modules.measure.measure.return_value = {"requests": 12}

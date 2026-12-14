@@ -6,7 +6,11 @@ import os
 import subprocess
 from pathlib import Path
 
-from databricks_history_tracking.core.schema import ALL_TABLES, SCHEMA_VERSION_PROPERTY
+from databricks_history_tracking.core.schema import (
+    ALL_TABLES,
+    SCHEMA_VERSION,
+    SCHEMA_VERSION_PROPERTY,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = "databricks-history-tracking"
@@ -48,6 +52,11 @@ def deployment(cli, target):
     return job_id, job["url"], destination
 
 
+def normalized_type(text):
+    # The collector DDL quotes struct fields. UC can render the same types without quotes.
+    return (text or "").lower().replace("`", "").replace(" ", "")
+
+
 def table_id(cli, name, spec):
     table = cli("tables", "get", name)
     if (
@@ -55,11 +64,22 @@ def table_id(cli, name, spec):
         or table.get("table_type") != "MANAGED"
         or table.get("data_source_format") != "DELTA"
         or not table.get("table_id")
-        or not (table.get("properties") or {}).get(SCHEMA_VERSION_PROPERTY)
-        or not set(spec.key) <= {c["name"] for c in table.get("columns") or []}
     ):
         raise ValueError(f"Cannot identify {name} as a managed collector table")
+    version = (table.get("properties") or {}).get(SCHEMA_VERSION_PROPERTY)
+    if version != str(SCHEMA_VERSION):
+        raise ValueError(f"{name} has schema version {version!r}, expected {SCHEMA_VERSION}")
+    columns = table.get("columns") or []
+    actual = {c["name"]: normalized_type(c.get("type_text")) for c in columns}
+    expected = {c.name: normalized_type(c.type) for c in spec.columns}
+    if len(columns) != len(expected) or actual != expected:
+        raise ValueError(f"Column names or types differ from collector schema for {name}")
     return table["table_id"]
+
+
+def verify_table(cli, name, spec, expected_id):
+    if table_id(cli, name, spec) != expected_id:
+        raise ValueError(f"{name} was replaced after the preview")
 
 
 def uninstall(cli, options):
@@ -83,6 +103,8 @@ def uninstall(cli, options):
             raise SystemExit("Cancelled. No changes made.")
         if deployment(cli, options.target) != (job_id, url, destination):
             raise ValueError("Deployment changed during confirmation. Review the plan again.")
+        for name, (spec, expected_id) in pending.items():
+            verify_table(cli, name, spec, expected_id)
 
     if cli("jobs", "list-runs", "--job-id", job_id, "--active-only", "--limit", "1"):
         raise ValueError("The collector has active runs. Wait for them to finish and retry.")
@@ -96,8 +118,7 @@ def uninstall(cli, options):
     for name in reversed(list(pending)):
         spec, expected_id = pending[name]
         try:
-            if table_id(cli, name, spec) != expected_id:
-                raise ValueError(f"{name} was replaced after the preview")
+            verify_table(cli, name, spec, expected_id)
             cli("tables", "delete", name, write=True)
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             raise RuntimeError(

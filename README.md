@@ -76,7 +76,7 @@ databricks bundle run -t dev uninstall_keep_tables
 
 The script checks the deployed job's destination and refuses to proceed during an active run. It uses `databricks bundle destroy` to remove the selected deployment's resources and files. The current bundle owns one scheduled job. The separate benchmark bundle, source tables and tags, destination schema, unrelated tables, service principal and usage policy remain in place.
 
-The default cleanup skips absent tables and checks the collector's schema version property and key columns before removing the bundle. After bundle removal, it checks each table ID again before deletion. If a deletion fails or a table has been replaced, the script stops and lists the remaining names for manual review. A failed bundle removal stops all table deletions. The `uninstall_keep_tables` command makes no table API calls.
+The default cleanup skips absent tables. Each existing table must be a managed Delta table with schema version 3 and the expected column names and types. Missing or incompatible metadata stops the uninstall before bundle removal. The script rechecks the planned tables after interactive confirmation and verifies each table's identity and schema again immediately before deletion. If a deletion fails or a table has been replaced, it stops and lists the remaining names for manual review. A failed bundle removal stops all table deletions. Use `uninstall_keep_tables` to remove the bundle without any table API calls.
 
 For unattended use, run [the underlying script](scripts/uninstall.py) directly with `--yes` to skip confirmation. It accepts `--keep-tables` and `--dry-run`.
 
@@ -289,6 +289,8 @@ LIMIT 20;
 
 Values are case-sensitive. An invalid assignment such as `Full` produces an `invalid_tag` event and leaves inheritance intact. A bad schema tag produces one event even if many tables inherit it. The four collector tables in the configured destination are always excluded, including when tagged directly.
 
+For an enabled table, the collector keys an invalid table tag by its Unity Catalog ID. If discovery cannot resolve the ID, the run reports `PARTIAL` and defers the event. The next successful lookup records the assignment once if it is still invalid. Invalid tags on catalogs, schemas and disabled tables use the object's qualified name.
+
 This example enables collection for `main`, excludes `staging` and opts `main.staging.orders` back in.
 
 ```sql
@@ -385,12 +387,14 @@ The default action previews three measurements on 100 synthetic tables. An expli
 
 We ran the [scale example](scripts/benchmark/README.md#profiles-and-cost-controls) on Databricks serverless (`PERFORMANCE_OPTIMIZED`) with 9,900 synthetic Delta tables in Unity Catalog. All 15 configurations passed the commit and checkpoint checks for the `mixed` workload. All nine configurations that grouped `DESCRIBE HISTORY` queries with `UNION ALL` completed without group errors. The collector still rechecked individual tables when a group returned incomplete history.
 
+Billing records covered all 15 trials. With the defaults (`parallelism=8`, `history_batch_size=16`), the collector took 1,003 seconds and the worker job used 1.945 DBUs. The fastest trial used 16 workers and groups of 4 tables, taking 657 seconds and consuming 2.234 DBUs. The benchmark-only `LIMIT 1` baseline with 8 workers used the fewest DBUs (1.849) and took 1,051 seconds. These figures include worker notebook overhead and exclude the coordinator.
+
 ## Limitations
 
 - Commits that expired before they were saved cannot be recovered from the source log.
 - A first load can bring the full retained history of several tables into driver memory concurrently. Lower `parallelism` to reduce concurrent reads and `write_batch_size` to buffer fewer results for verification. A single history can exceed this batch size.
 - Raw operation parameters can include sensitive predicate values. Restrict access to the destination tables.
-- The scale benchmark ran each configuration once, before the collector added the post-read ID check. Its timings exclude the extra Unity Catalog listings. Throughput and peak Python memory use may differ on serverless Standard, during first loads or when catching up on long histories. Billing data was incomplete, so the cost comparison remains open.
+- The scale benchmark ran each configuration once, before the collector added the post-read ID check. Its timings and DBU figures exclude the extra Unity Catalog listings. Throughput, usage and peak Python memory may differ on serverless Standard, during first loads or when catching up on long histories.
 
 ## Roadmap
 

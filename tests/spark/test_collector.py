@@ -122,6 +122,23 @@ def test_collect_then_recover_and_resume(spark, local_collector):
     assert runs[second.run_id].history_reads == second.metrics.history_reads
 
 
+def test_invalid_table_tag_is_reported_once_after_id_recovery(spark, local_collector):
+    source, run, rows = local_collector
+    spark.sql(f"CREATE TABLE {source}.orders (id INT) USING DELTA")
+    tags = {"orders": "Full"}
+    failed = run({"orders": None}, tags=tags)
+    recovered = run({"orders": "orders-id"}, tags=tags)
+
+    assert failed.metrics.tables_failed == 1
+    assert recovered.metrics.tables_collected == 1
+    [event] = rows(COLLECTOR_EVENTS)
+    assert (event.event_type, event.tag_value, event.table_id) == (
+        "invalid_tag",
+        "Full",
+        "orders-id",
+    )
+
+
 def test_rename_preserves_history_and_recreation_starts_a_new_identity(spark, local_collector):
     source, run, rows = local_collector
 

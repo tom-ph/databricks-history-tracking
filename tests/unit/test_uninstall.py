@@ -8,7 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from databricks_history_tracking.core.schema import ALL_TABLES, SCHEMA_VERSION_PROPERTY
+from databricks_history_tracking.core.schema import (
+    ALL_TABLES,
+    SCHEMA_VERSION,
+    SCHEMA_VERSION_PROPERTY,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 main = runpy.run_path(str(ROOT / "scripts/uninstall.py"))["main"]
@@ -34,8 +38,11 @@ def workspace(monkeypatch):
             "table_type": "MANAGED",
             "data_source_format": "DELTA",
             "table_id": f"id-{spec.name}",
-            "properties": {SCHEMA_VERSION_PROPERTY: "3"},
-            "columns": [{"name": c} for c in spec.column_names],
+            "properties": {SCHEMA_VERSION_PROPERTY: str(SCHEMA_VERSION)},
+            "columns": [
+                {"name": c.name, "type_text": c.type.lower().replace("`", "").replace(" ", "")}
+                for c in spec.columns
+            ],
         }
     state = SimpleNamespace(
         job=job, wheel=wheel, tables=tables, active=[], writes=[], fail=None, replace=None
@@ -139,11 +146,51 @@ def test_unsafe_plan_never_changes_the_workspace(workspace, reason):
     assert not workspace.writes
 
 
+@pytest.mark.parametrize("version", ["invalid", "2", "999"])
+def test_unsupported_version_stops_before_removing_bundle(workspace, version, capsys):
+    table = workspace.tables[f"{DEST}.collector_runs"]
+    table["properties"][SCHEMA_VERSION_PROPERTY] = version
+    with pytest.raises(SystemExit):
+        main([*TARGET, "--yes"])
+    assert not workspace.writes
+    assert "collector_runs" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("change", ["key only", "extra", "type", "missing type", "struct"])
+def test_incompatible_columns_stop_before_removing_bundle(workspace, change):
+    columns = workspace.tables[f"{DEST}.collector_runs"]["columns"]
+    if change == "key only":
+        columns[:] = [column for column in columns if column["name"] == "run_id"]
+    elif change == "extra":
+        columns.append({"name": "other", "type_text": "string"})
+    elif change == "type":
+        columns[0]["type_text"] = "bigint"
+    elif change == "missing type":
+        del columns[0]["type_text"]
+    else:
+        commits = workspace.tables[f"{DEST}.table_commits"]["columns"]
+        next(c for c in commits if c["name"] == "job")["type_text"] = "struct<jobId:int>"
+    with pytest.raises(SystemExit):
+        main([*TARGET, "--yes"])
+    assert not workspace.writes
+
+
 def test_failed_bundle_removal_preserves_tables(workspace):
     workspace.fail = DESTROY
     with pytest.raises(SystemExit):
         main([*TARGET, "--yes"])
     assert workspace.writes == [DESTROY]
+
+
+def test_schema_changed_during_confirmation_preserves_bundle(workspace, monkeypatch):
+    def confirm(prompt):
+        workspace.tables[f"{DEST}.collector_runs"]["columns"].pop()
+        return "dev"
+
+    monkeypatch.setattr("builtins.input", confirm)
+    with pytest.raises(SystemExit):
+        main(TARGET)
+    assert not workspace.writes
 
 
 def test_replaced_table_is_never_deleted(workspace, capsys):

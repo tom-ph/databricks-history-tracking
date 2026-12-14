@@ -7,7 +7,7 @@ import pytest
 
 from scripts.benchmark.dht_bench import runner
 from scripts.benchmark.dht_bench.fixtures import sandbox
-from scripts.benchmark.dht_bench.plan import PROFILES, Budget
+from scripts.benchmark.dht_bench.plan import PROFILES, Budget, BudgetExpired
 from scripts.benchmark.dht_bench.report import Archive, billing, summarize
 
 
@@ -68,6 +68,8 @@ def test_hourly_cost_requires_complete_attribution(dataset):
             **asdict(trial),
             job_run_id=next(ids),
             workspace_id=123,
+            job_start_ms=1000,
+            job_end_ms=3000,
             requests=100,
             path="standalone",
             elapsed_s=2,
@@ -84,17 +86,57 @@ def test_hourly_cost_requires_complete_attribution(dataset):
     assert trials[-1]["max_schedule_delay_hours"] > 0
     spark = Mock()
     spark.sql.return_value.collect.return_value = [
-        SimpleNamespace(run_id=str(i), dbus=2) for i in range(1, 26)
+        SimpleNamespace(run_id=str(i), dbus=2, start_ms=900, end_ms=4000) for i in range(1, 26)
     ]
     dbus = billing(spark, records, 123)
     query = spark.sql.call_args.args[0]
     assert "job_run_id IN" in query and "'99'" not in query
     hourly, daily = summarize(records, dbus, 0.5)
+    assert hourly["billing_status"] == daily["billing_status"] == "complete"
     assert hourly["dbus"] == 48 and hourly["cost_30_days"] == 720
     assert daily["dbus"] == 2 and daily["cost_30_days"] == 30
     del dbus[1]
-    assert summarize(records, dbus, 0.5)[0]["cost_30_days"] is None
+    hourly, daily = summarize(records, dbus, 0.5)
+    assert hourly["billing_status"] == "partial" and hourly["provisional_dbus"] == 46
+    assert hourly["dbus"] is hourly["cost_per_1000"] is hourly["cost_30_days"] is None
+    assert daily["billing_status"] == "complete"
     assert not summarize(records[:10], dbus, 0.5)[0]["eligible"]
+
+
+@pytest.mark.parametrize("failure", [BudgetExpired, RuntimeError])
+def test_worker_result_survives_interrupted_validation(dataset, tmp_path, failure):
+    plan = replace(PROFILES["smoke"], methods="B", modes=("STANDARD",))
+    archive = Archive(tmp_path)
+    dataset.check.side_effect = [None, failure("interrupted")]
+    submit = Mock(
+        return_value=dict(
+            method="B",
+            workers=4,
+            mode="STANDARD",
+            path="standalone",
+            job_run_id=456,
+            workspace_id=123,
+            elapsed_s=42,
+            requests=100,
+        )
+    )
+    if failure is BudgetExpired:
+        runner.run_suite(None, None, "test", plan, submit=submit, save=archive.save)
+        status = "stopped"
+    else:
+        with pytest.raises(RuntimeError, match="interrupted"):
+            runner.run_suite(None, None, "test", plan, submit=submit, save=archive.save)
+        status = "failed"
+
+    [folder] = tmp_path.iterdir()
+    records = archive.load(folder.name)
+    assert records[-1]["kind"] == status
+    [trial] = [r for r in records if r["kind"] == "trial"]
+    assert (trial["job_run_id"], trial["workspace_id"], trial["elapsed_s"]) == (456, 123, 42)
+    assert trial["validation"] == "incomplete" and not trial["eligible"]
+    [summary] = summarize(records)
+    assert summary["requests"] == 100 and failure.__name__ in summary["validation_error"]
+    assert not summary["eligible"] and "fastest" not in summary
 
 
 def test_invalid_result_never_used_as_next_seed(dataset):

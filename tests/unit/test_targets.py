@@ -105,6 +105,24 @@ def test_conflicting_ids_in_one_listing_do_not_select_either_table(monkeypatch):
     assert "Conflicting" in result.failures[orders]
 
 
+def test_invalid_table_tag_retries_use_the_resolved_identity(monkeypatch):
+    tables = Mock()
+
+    def attempt(name, table_id):
+        table = TableName("main", "sales", name)
+        tables.list.return_value = [SimpleNamespace(name=name, table_id=table_id)]
+        return discover(monkeypatch, [(table, {"TABLE": "Full", "SCHEMA": "full"})], tables)
+
+    missing = attempt("orders", None)
+    assert missing.failures and not missing.events
+    [original] = attempt("orders", "id-1").events
+    [renamed] = attempt("sales", "id-1").events
+    [replacement] = attempt("orders", "id-2").events
+    key = COLLECTOR_EVENTS.column_names.index("event_id")
+    assert original[key] == renamed[key]
+    assert original[key] != replacement[key]
+
+
 def test_repeated_parent_tags_produce_one_event_even_without_targets(monkeypatch):
     tables = Mock()
     rows = [

@@ -1,1 +1,1 @@
-A separate [benchmark bundle](scripts/benchmark/README.md) compares history reads on 100, 1,000 or 9,900 synthetic tables. It previews the plan by default, validates results and can report serverless usage per trial.
+A separate [benchmark bundle](scripts/benchmark/README.md) previews and compares history reads on 100, 1,000 or 9,900 synthetic tables. It retains worker metrics if validation stops and shows provisional DBUs until billing intervals cover all runs.
