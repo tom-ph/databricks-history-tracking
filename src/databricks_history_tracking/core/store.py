@@ -51,7 +51,18 @@ def ensure_tables(spark: SparkSession, destination: Destination) -> None:
     """
     for spec in ALL_TABLES:
         name = destination.table(spec)
-        spark.sql(spec.create_statement(name.quoted))
+        if not spark.catalog.tableExists(name.quoted):
+            if spec == TABLE_COMMITS:
+                # Recreating history would leave checkpoints ahead of every saved commit.
+                state = destination.table(COLLECTOR_STATE)
+                if spark.catalog.tableExists(state.quoted) and not (
+                    spark.table(state.quoted).where("last_version IS NOT NULL").isEmpty()
+                ):
+                    raise RuntimeError(
+                        f"Missing {name} while {state} contains checkpoints. "
+                        "Restore the matching history and checkpoints before retrying."
+                    )
+            spark.sql(spec.create_statement(name.quoted))
         found = _schema_version(spark, name)
         if found != str(SCHEMA_VERSION):
             raise SchemaVersionError(

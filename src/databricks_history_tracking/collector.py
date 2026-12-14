@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from itertools import islice
 from threading import Event
@@ -24,7 +25,12 @@ from databricks_history_tracking.core.runs import JobContext, RunMetrics, track_
 from databricks_history_tracking.core.schema import COLLECTOR_EVENTS, COLLECTOR_STATE, TABLE_COMMITS
 from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import Destination, ensure_tables, write
-from databricks_history_tracking.unity_catalog.targets import TableLister, Target, discover_targets
+from databricks_history_tracking.unity_catalog.targets import (
+    TableLister,
+    Target,
+    discover_targets,
+    lookup_ids,
+)
 
 if TYPE_CHECKING:
     from pyspark.sql import Row, SparkSession
@@ -209,6 +215,40 @@ def _read(
     return _Outcome(source, datetime.now(timezone.utc), read, error, attempts)
 
 
+def _verified_outcomes(
+    tables: TableLister, outcomes: Iterable[_Outcome], batch_size: int
+) -> Iterator[_Outcome]:
+    """Recheck names after reading history and before writing even the first commit."""
+    pending: deque[_Outcome] = deque()
+
+    def verify_batch() -> Iterator[_Outcome]:
+        ids, failures = lookup_ids(tables, (item.source.target.table for item in pending))
+        while pending:
+            item = pending.popleft()
+            target = item.source.target
+            actual = ids.get(target.table)
+            if actual != target.table_id:
+                error = failures.get(target.table) or (
+                    f"Unity Catalog table ID changed from {target.table_id} to {actual}"
+                )
+                item = replace(item, read=None, error=error)
+            yield item
+
+    # Keep one table's read together even if it spans several MERGEs.
+    rows = 0
+    for outcome in outcomes:
+        if outcome.read is None:
+            yield outcome
+            continue
+        pending.append(outcome)
+        rows += len(outcome.read.commits)
+        if rows >= batch_size or len(pending) >= batch_size:
+            yield from verify_batch()
+            rows = 0
+    if pending:
+        yield from verify_batch()
+
+
 def _state(outcome: _Outcome, run_id: str) -> tuple[Any, ...]:
     source = outcome.source
     table = source.target.table
@@ -307,7 +347,8 @@ def run_collector(
 
         with ThreadPoolExecutor(max_workers=parallelism) as pool:
             windows = _windows(spark, sources, pool, parallelism, history_batch_size, metrics)
-            for outcome in _parallel(pool, parallelism, read_one, windows):
+            outcomes = _parallel(pool, parallelism, read_one, windows)
+            for outcome in _verified_outcomes(tables, outcomes, write_batch_size):
                 target = outcome.source.target
                 states.append(_state(outcome, run_id))
                 if outcome.error:

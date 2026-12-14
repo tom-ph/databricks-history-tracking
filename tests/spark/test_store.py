@@ -80,6 +80,32 @@ class TestEnsureTables:
     def test_can_run_again(self, spark, destination):
         ensure_tables(spark, destination)
 
+    def test_missing_history_with_checkpoint_requires_restore(self, spark, destination):
+        write(spark, destination, TABLE_COMMITS, [commit("a", 0)])
+        write(spark, destination, COLLECTOR_STATE, [state("a", 0, "r1")])
+        history = f"{destination.schema}.{TABLE_COMMITS.name}"
+        backup = f"{destination.schema}.backup"
+        spark.sql(f"ALTER TABLE {history} RENAME TO {backup}")
+
+        with pytest.raises(RuntimeError, match=r"table_commits.*collector_state"):
+            ensure_tables(spark, destination)
+        assert not spark.catalog.tableExists(history)
+        assert read(spark, destination, COLLECTOR_STATE, "last_version") == [(0,)]
+
+        spark.sql(f"ALTER TABLE {backup} RENAME TO {history}")
+        ensure_tables(spark, destination)
+        assert read(spark, destination, TABLE_COMMITS, "table_id", "version") == [("a", 0)]
+
+    def test_can_finish_initialization_without_a_checkpoint(self, spark, new_schema):
+        dest = Destination("spark_catalog", new_schema("dest"))
+        spark.sql(COLLECTOR_STATE.create_statement(dest.table(COLLECTOR_STATE).quoted))
+        write(spark, dest, COLLECTOR_STATE, [state("a", None, "r1")])
+
+        ensure_tables(spark, dest)
+
+        assert read(spark, dest, TABLE_COMMITS, "version") == []
+        assert read(spark, dest, COLLECTOR_STATE, "table_id", "last_version") == [("a", None)]
+
     @pytest.mark.parametrize("version", ["1", "2"])
     def test_rejects_another_schema_version(self, spark, destination, version):
         name = destination.table(COLLECTOR_STATE).quoted

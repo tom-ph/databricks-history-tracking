@@ -125,11 +125,18 @@ def test_expired_log_is_a_gap(spark, checkpointed_source):
 
 
 @pytest.mark.parametrize(
-    ("saved_count", "expected_gaps"),
-    [(6, ()), (1, (VersionRange(2, 2),)), (0, (VersionRange(1, 2),))],
+    ("last_version", "saved_count", "expected_gaps"),
+    [
+        (0, 6, ()),
+        (0, 1, (VersionRange(2, 2),)),
+        (0, 0, (VersionRange(1, 2),)),
+        (None, 0, ()),  # No prior tracking of this ID.
+        (None, 2, (VersionRange(2, 2),)),
+        (None, 4, ()),  # Retry overlaps the retained log.
+    ],
 )
 def test_retry_after_log_cleanup(
-    spark, checkpointed_source, new_schema, saved_count, expected_gaps
+    spark, checkpointed_source, new_schema, last_version, saved_count, expected_gaps
 ):
     source = checkpointed_source
     destination = Destination("spark_catalog", new_schema("dest"))
@@ -137,7 +144,7 @@ def test_retry_after_log_cleanup(
 
     def read():
         return read_table_history(
-            spark, source, table_id="t1", last_version=0, destination=destination
+            spark, source, table_id="t1", last_version=last_version, destination=destination
         )
 
     def records(commits, table_id):
@@ -158,7 +165,7 @@ def test_retry_after_log_cleanup(
     assert retry.gaps == expected_gaps
     assert versions(retry.commits) == [3, 4, 5, 6, 7]
     assert retry.last_version == 7
-    assert retry.reads == 2
+    assert retry.reads == (1 if last_version is None else 2)
 
 
 def test_commits_are_written_once(spark, source, new_schema):

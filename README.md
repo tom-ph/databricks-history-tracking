@@ -158,6 +158,8 @@ for table, error in result.failures.items():
 
 [`run_collector`](src/databricks_history_tracking/collector.py) creates or checks the four destination tables, discovers targets and reads checkpoint columns once for the run. It saves commits first, then events, then state. An interrupted run can safely replay the same commits. A failed table keeps its last successful checkpoint. Unresolved table IDs appear in `result.failures` by name and count toward `PARTIAL` without creating a state row.
 
+History queries use table names. After reading history, the collector checks each name against its Unity Catalog ID again before saving any of that table's commits. A changed, missing or ambiguous ID causes the collector to discard that read, keep the previous checkpoint and report `PARTIAL`. The next run discovers the current names and IDs. Avoid swapping names during collection. A swap reversed between the two checks can go undetected.
+
 ### Many small tables
 
 The example shows the defaults. The collector checks every tracked table on each run. Batching reduces SQL requests, but each source still has its own Delta log. We plan to [evaluate ways to skip checks on idle tables](#history-checks-under-consideration).
@@ -166,7 +168,9 @@ The example shows the defaults. The collector checks every tracked table on each
 |---|---|
 | `parallelism` | Up to 8 workers share the work of fetching groups and retrying individual tables. |
 | `history_batch_size` | On compatible runtimes, combine up to 16 bounded `DESCRIBE HISTORY` queries with `UNION ALL` in one SQL request. Set to 1 for standalone requests. |
-| `write_batch_size` | Merge up to 10,000 rows at a time across tables. An empty batch skips the write. |
+| `write_batch_size` | Merge up to 10,000 rows at a time. Also controls how many reads are grouped for ID verification. |
+
+The collector verifies a batch when it reaches `write_batch_size` commits or tables, or at the end of the run. Each batch needs one additional paginated listing per represented schema. A single table's history stays together for verification even when it needs multiple MERGEs. Smaller batches can increase the number of listings.
 
 For a tracked table, the collector starts with the latest four versions. A grouped request filters out versions older than the checkpoint, so an unchanged table returns one row. An empty result triggers an unfiltered check for a version regression. A new table starts with up to 32 versions in a group.
 
@@ -200,15 +204,17 @@ The reader returns commits in ascending version order. The caller handles persis
 
 ### Incremental reads and recovery
 
-- **First read.** The reader returns all commits still in the log. Versions that expired before tracking began are outside the tracked interval.
+- **First read.** The reader returns all commits still in the log. If the oldest version is above zero and there is no checkpoint, it checks for earlier commits already saved under the same ID. Only versions before the earliest known commit are outside the tracked interval.
 - **Subsequent reads.** By default the standalone reader uses `DESCRIBE HISTORY ... LIMIT 1`. That covers an unchanged table or one new commit. Set `initial_limit` to reuse a larger first window. If concurrent writes push older commits out of the result, the reader retries with a larger limit. It raises an error if it exhausts the retry budget.
-- **Gaps.** For each missing range, `read_table_history` checks `table_commits` for the same `table_id`. It returns only the versions missing from both places. Reads with no gaps skip this lookup.
+- **Gaps.** For each missing range, `read_table_history` checks `table_commits` for the same `table_id`. It returns only the versions missing from both places. Incremental reads with no gaps skip this lookup.
+
+If a first load saves versions 0–1 and stops before its first checkpoint, a retry whose source log starts at version 5 reports a gap for 2–4. A newly tracked table with the same retained history and no saved commits starts at 5 without a gap.
 
 For example, a run writes versions 101–105 and stops before updating its state from 100. By the next run the source log starts at 104. Versions 101–103 are already in the destination, so the retry reports no gap. If only 101 was saved, the retry reports 102–103. Replaying 104 and 105 is safe because the write matches commits by `(table_id, version)`.
 
 ## Data model
 
-`ensure_tables` creates missing tables and checks the `history_tracking.schema_version` property on each one. The [schema definitions](src/databricks_history_tracking/core/schema.py) list the columns, types and keys.
+`ensure_tables` creates missing tables and checks the `history_tracking.schema_version` property on each one. If `table_commits` is missing while `collector_state` contains any non-null checkpoint, initialization stops before creating a run. Restore the matching history and checkpoints before retrying. To start over, use a fresh destination schema. The [schema definitions](src/databricks_history_tracking/core/schema.py) list the columns, types and keys.
 
 > **Destination schema version 3.** Initialization stops on earlier versions. Use a fresh schema or [upgrade version 2](#upgrade-from-schema-version-2). Version 1 needs a separate migration.
 
@@ -382,9 +388,9 @@ We ran the [scale example](scripts/benchmark/README.md#profiles-and-cost-control
 ## Limitations
 
 - Commits that expired before they were saved cannot be recovered from the source log.
-- A first load can bring the full retained history of several tables into driver memory concurrently. Lower `parallelism` to reduce peak memory. The write batch size controls MERGE size only.
+- A first load can bring the full retained history of several tables into driver memory concurrently. Lower `parallelism` to reduce concurrent reads and `write_batch_size` to buffer fewer results for verification. A single history can exceed this batch size.
 - Raw operation parameters can include sensitive predicate values. Restrict access to the destination tables.
-- The scale benchmark ran each configuration once. Throughput and peak Python memory use may differ on serverless Standard, during first loads or when catching up on long histories. Billing data was incomplete, so the cost comparison remains open.
+- The scale benchmark ran each configuration once, before the collector added the post-read ID check. Its timings exclude the extra Unity Catalog listings. Throughput and peak Python memory use may differ on serverless Standard, during first loads or when catching up on long histories. Billing data was incomplete, so the cost comparison remains open.
 
 ## Roadmap
 

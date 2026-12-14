@@ -1,1 +1,1 @@
-The collector creates four [destination tables](README.md#data-model) in an existing schema. It checks each table's `history_tracking.schema_version` property and requires schema version 3 before writing.
+The collector creates four [destination tables](README.md#data-model) and requires schema version 3. If saved checkpoints exist but `table_commits` is missing, it stops so you can restore the history.

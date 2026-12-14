@@ -90,6 +90,21 @@ def test_failed_listing_and_missing_ids_are_reported_without_losing_other_tables
     assert str(no_id) in result.failures[no_id]
 
 
+def test_conflicting_ids_in_one_listing_do_not_select_either_table(monkeypatch):
+    orders = TableName("main", "sales", "orders")
+    tables = Mock()
+    tables.list.return_value = [
+        SimpleNamespace(name="orders", table_id="old"),
+        SimpleNamespace(name="ORDERS", table_id="new"),
+        SimpleNamespace(name="orders", table_id="old"),
+    ]
+
+    result = discover(monkeypatch, [(orders, {"TABLE": "full"})], tables)
+
+    assert not result.targets
+    assert "Conflicting" in result.failures[orders]
+
+
 def test_repeated_parent_tags_produce_one_event_even_without_targets(monkeypatch):
     tables = Mock()
     rows = [

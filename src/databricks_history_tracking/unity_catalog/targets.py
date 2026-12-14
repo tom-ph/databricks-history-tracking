@@ -114,7 +114,7 @@ def _table_key(table: TableName) -> tuple[str, str, str]:
     return table.catalog.lower(), table.schema.lower(), table.table.lower()
 
 
-def _lookup_ids(
+def lookup_ids(
     tables: TableLister, names: Iterable[TableName]
 ) -> tuple[dict[TableName, str], dict[TableName, str]]:
     """Consume one paginated SDK iterator per schema and isolate listing errors."""
@@ -126,6 +126,7 @@ def _lookup_ids(
     ids = {}
     failures = {}
     for (catalog, schema), wanted in groups.items():
+        listing_error = None
         try:
             listing = tables.list(
                 catalog_name=catalog,
@@ -135,18 +136,22 @@ def _lookup_ids(
                 omit_properties=True,
             )
             for info in listing:
-                if info.name and info.table_id:
-                    table = wanted.get(info.name.lower())
-                    if table is not None:
-                        ids[table] = info.table_id
+                if not info.name or not info.table_id:
+                    continue
+                table = wanted.get(info.name.lower())
+                if table is None or table in failures:
+                    continue
+                if table in ids and ids[table] != info.table_id:
+                    # A name can be reused between pages of a listing.
+                    del ids[table]
+                    failures[table] = f"Conflicting Unity Catalog table IDs for {table}"
+                else:
+                    ids[table] = info.table_id
         except Exception as exc:
-            for table in wanted.values():
-                if table not in ids:
-                    failures[table] = f"{type(exc).__name__}: {exc}"
-        else:
-            for table in wanted.values():
-                if table not in ids:
-                    failures[table] = f"No Unity Catalog table ID found for {table}"
+            listing_error = f"{type(exc).__name__}: {exc}"
+        for table in wanted.values():
+            if table not in ids and table not in failures:
+                failures[table] = listing_error or f"No Unity Catalog table ID found for {table}"
     return ids, failures
 
 
@@ -185,7 +190,7 @@ def discover_targets(
             # Parent tags repeat once per descendant in the SQL result.
             invalid[scope, name, value] = table if scope == "TABLE" else None
 
-    ids, failures = _lookup_ids(tables, enabled)
+    ids, failures = lookup_ids(tables, enabled)
     targets = tuple(
         Target(ids[table], table, enabled[table]) for table in sorted(ids, key=_table_key)
     )

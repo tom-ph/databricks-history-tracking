@@ -39,7 +39,7 @@ def local_collector(spark, new_schema):
         [(catalog, source, "history_tracking", "full")],
     )
 
-    def run(ids, *, tags=None):
+    def run(ids, *, tags=None, write_batch_size=10_000):
         set_metadata(
             "tables",
             "table_catalog table_schema table_name data_source_format",
@@ -54,7 +54,7 @@ def local_collector(spark, new_schema):
             ],
         )
         tables = Mock()
-        tables.list.return_value = [
+        tables.list.side_effect = lambda **kwargs: [
             SimpleNamespace(name=name, table_id=table_id) for name, table_id in ids.items()
         ]
         return run_collector(
@@ -62,6 +62,7 @@ def local_collector(spark, new_schema):
             destination,
             tables=tables,
             parallelism=2,
+            write_batch_size=write_batch_size,
             information_schema=(catalog, metadata),
             compute_type="local",
         )
@@ -153,6 +154,47 @@ def test_rename_preserves_history_and_recreation_starts_a_new_identity(spark, lo
     ) == [
         (0, replacement, "sales", recreated.run_id),
         (1, original, "sales", renamed.run_id),
+    ]
+    assert not rows(COLLECTOR_EVENTS)
+
+
+def test_reused_name_during_collection_cannot_mix_histories(spark, local_collector, monkeypatch):
+    source, run, rows = local_collector
+    orders = TableName("spark_catalog", source, "orders")
+    spark.sql(f"CREATE TABLE {orders.quoted} (id INT) USING DELTA")
+    ids = {"orders": "original"}
+    run(ids)
+    [before] = rows(COLLECTOR_STATE)
+
+    sql = spark.sql
+
+    def reuse_name(statement, *args, **kwargs):
+        if f"DESCRIBE HISTORY {orders.quoted}" in statement and "sales" not in ids:
+            sql(f"ALTER TABLE {orders.quoted} RENAME TO {source}.sales")
+            sql(f"CREATE TABLE {orders.quoted} (id INT) USING DELTA")
+            sql(f"INSERT INTO {orders.quoted} VALUES (1)")
+            ids.update(sales="original", orders="replacement")
+        return sql(statement, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(spark, "sql", reuse_name)
+        partial = run(ids, write_batch_size=1)
+
+    assert set(partial.failures) == {orders}
+    assert next(r.status for r in rows(COLLECTOR_RUNS) if r.run_id == partial.run_id) == "PARTIAL"
+    [failed] = rows(COLLECTOR_STATE)
+    assert failed.last_version == 0 and failed.last_success_at == before.last_success_at
+    assert failed.last_error and failed.consecutive_failures == 1
+    assert [(r.table_id, r.version) for r in rows(TABLE_COMMITS)] == [("original", 0)]
+
+    spark.sql(f"ALTER TABLE {source}.sales ADD COLUMNS (extra INT)")
+    recovered = run(ids)
+    assert not recovered.failures
+    assert sorted((r.table_id, r.version, r.operation) for r in rows(TABLE_COMMITS)) == [
+        ("original", 0, "CREATE TABLE"),
+        ("original", 1, "ADD COLUMNS"),
+        ("replacement", 0, "CREATE TABLE"),
+        ("replacement", 1, "WRITE"),
     ]
     assert not rows(COLLECTOR_EVENTS)
 

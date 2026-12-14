@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections import Counter
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -82,6 +83,8 @@ class Scenario:
     def __init__(self):
         self.spark = FakeSpark()
         self.targets = []
+        self.tables = Mock()
+        self.tables.list.return_value = []
         self.events = []
         self.failures = {}
         self.writes = []
@@ -90,6 +93,7 @@ class Scenario:
     def add(self, name, log, *, saved=None, failures=0):
         table = TableName("main", "sales", name)
         self.targets.append(Target(name, table, Mode.FULL))
+        self.tables.list.return_value.append(SimpleNamespace(name=name, table_id=name))
         self.spark.logs[table.quoted] = log
         if saved is not None or failures:
             self.spark.state[name] = SimpleNamespace(
@@ -113,7 +117,7 @@ class Scenario:
         ]
 
     def run(self, **options):
-        return collector.run_collector(self.spark, DESTINATION, tables=None, **options)
+        return collector.run_collector(self.spark, DESTINATION, tables=self.tables, **options)
 
 
 @pytest.fixture
@@ -168,6 +172,7 @@ def test_many_small_tables_share_queries_and_writes(scenario):
     assert result.metrics.history_reads == len(scenario.spark.queries) == 64
     assert sum(scenario.spark.transfers) == 1024 + 1536
     assert scenario.spark.state_scans == 1
+    assert scenario.tables.list.call_count == 1  # One schema recheck for the whole batch.
     assert [spec for spec, _ in scenario.writes] == [
         COLLECTOR_RUNS,
         TABLE_COMMITS,
@@ -291,6 +296,46 @@ def test_big_tables_alone_need_further_reads_and_writes_are_bounded(scenario):
     }
 
 
+def test_changed_and_missing_ids_discard_only_unconfirmed_histories(scenario, monkeypatch):
+    from databricks_history_tracking.core import history
+
+    monkeypatch.setattr(history, "stored_versions", lambda *args: iter(()))
+    scenario.add("swapped", [15, 14], saved=10)
+    scenario.add("gone", [1], saved=4)
+    scenario.add("healthy", [2, 1], saved=1)
+    scenario.tables.list.return_value = [
+        SimpleNamespace(name="swapped", table_id="replacement"),
+        SimpleNamespace(name="healthy", table_id="healthy"),
+    ]
+
+    result = scenario.run()
+
+    assert {t.table for t in result.failures} == {"swapped", "gone"}
+    assert result.metrics.tables_failed == 2
+    assert result.metrics.commits_collected == result.metrics.tables_collected == 1
+    assert result.metrics.history_reads == len(scenario.spark.queries)
+    assert result.metrics.gaps_detected == 0
+    assert not scenario.rows(COLLECTOR_EVENTS)
+    assert [row["table_id"] for row in scenario.rows(TABLE_COMMITS)] == ["healthy"]
+    assert {r["table_id"]: r["last_version"] for r in scenario.rows(COLLECTOR_STATE)} == {
+        "swapped": 10,
+        "gone": 4,
+        "healthy": 2,
+    }
+
+
+def test_failed_identity_check_never_writes_even_the_first_batch(scenario):
+    scenario.add("large", range(39, -1, -1))
+    scenario.tables.list.side_effect = PermissionError("access denied")
+
+    result = scenario.run(write_batch_size=3)
+
+    assert "access denied" in result.failures[scenario.targets[0].table]
+    assert not scenario.rows(TABLE_COMMITS)
+    assert scenario.rows(COLLECTOR_STATE)[0]["last_version"] is None
+    assert scenario.rows(COLLECTOR_RUNS)[-1]["status"] == "PARTIAL"
+
+
 def test_group_failure_isolated_to_unreadable_table(scenario):
     scenario.add("private", PermissionError("denied"), saved=7, failures=2)
     scenario.add("healthy", [4, 3], saved=3)
@@ -365,6 +410,37 @@ def test_interrupted_write_never_checkpoints_unwritten_data(scenario, spec):
         scenario.run()
     assert not scenario.rows(COLLECTOR_STATE)
     assert scenario.rows(COLLECTOR_RUNS)[-1]["status"] == "FAILED"
+
+
+def test_interrupted_first_load_reports_only_unrecoverable_versions(scenario, monkeypatch):
+    from databricks_history_tracking.core import history
+
+    scenario.add("orders", range(8, -1, -1))
+
+    def interrupt(spark, destination, spec, records):
+        if spec == TABLE_COMMITS and scenario.rows(TABLE_COMMITS):
+            raise RuntimeError("interrupted after first batch")
+        scenario.write(spark, destination, spec, records)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(collector, "write", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted after first batch"):
+            scenario.run(write_batch_size=2)
+    assert not scenario.rows(COLLECTOR_STATE)
+
+    def saved(spark, destination, table_id, gap):
+        for row in scenario.rows(TABLE_COMMITS):
+            if row["table_id"] == table_id and gap.first <= row["version"] <= gap.last:
+                yield row["version"]
+
+    monkeypatch.setattr(history, "stored_versions", saved)
+    scenario.spark.logs[scenario.targets[0].table.quoted] = [8, 7, 6, 5]
+    retry = scenario.run(write_batch_size=2)
+    assert retry.metrics.gaps_detected == 1
+    assert [r["version"] for r in scenario.rows(TABLE_COMMITS)] == [0, 1, 5, 6, 7, 8]
+    [gap] = scenario.rows(COLLECTOR_EVENTS)
+    assert (gap["event_type"], gap["first_version"], gap["last_version"]) == ("gap", 2, 4)
+    assert scenario.rows(COLLECTOR_STATE)[0]["last_version"] == 8
 
 
 def test_empty_selection_does_not_scan_state_or_history(scenario):

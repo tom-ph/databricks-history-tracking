@@ -7,7 +7,7 @@ from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from databricks_history_tracking.core.incremental import read_new_commits
+from databricks_history_tracking.core.incremental import VersionRange, read_new_commits
 from databricks_history_tracking.core.schema import HISTORY_COLUMNS, TABLE_COMMITS
 from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import stored_versions
@@ -37,14 +37,17 @@ def read_table_history(
     if fetch is None:
         fetch = history_fetcher(spark, table)
     read = read_new_commits(fetch, last_version, initial_limit=initial_limit)
-    if not read.gaps:
-        return read
-
     gaps = []
+    if last_version is None and read.commits[0].version > 0:
+        # A first load can persist several batches before its first checkpoint.
+        # Only the missing prefix before the earliest saved version predates tracking.
+        prefix = VersionRange(0, read.commits[0].version - 1)
+        saved = stored_versions(spark, destination, table_id, prefix)
+        gaps.extend(gap for gap in prefix.missing_from(saved) if gap.first > 0)
     for gap in read.gaps:
         saved = stored_versions(spark, destination, table_id, gap)
         gaps.extend(gap.missing_from(saved))
-    return replace(read, gaps=tuple(gaps))
+    return replace(read, gaps=tuple(gaps)) if gaps or read.gaps else read
 
 
 def history_windows(
