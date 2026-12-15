@@ -1,4 +1,4 @@
-"""Remove one collector deployment and, by default, its destination tables."""
+"""Remove one collector deployment. Delete its destination tables only on request."""
 
 import argparse
 import json
@@ -89,7 +89,7 @@ def uninstall(cli, options):
     pending = {}
     for spec in ALL_TABLES:
         name = f"{destination}.{spec.name}"
-        if options.keep_tables:
+        if not options.delete_tables:
             print(f"Keep {name}")
         elif cli("tables", "exists", name)["table_exists"]:
             pending[name] = (spec, table_id(cli, name, spec))
@@ -137,7 +137,11 @@ def main(argv=None):
         "-t", "--target", choices=["dev", "prod"], default=target, required=not target
     )
     parser.add_argument("-p", "--profile", help="Databricks CLI profile used for deployment")
-    parser.add_argument("--keep-tables", action="store_true", help="Preserve all collector tables")
+    parser.add_argument(
+        "--delete-tables",
+        action="store_true",
+        help="Also delete the four collector tables, including history and checkpoints",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Show the plan without deleting")
     parser.add_argument("--yes", action="store_true", help="Skip the confirmation prompt")
     options = parser.parse_args(argv)

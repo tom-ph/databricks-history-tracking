@@ -59,31 +59,31 @@ The same file accepts [collection settings](#many-small-tables) for `parallelism
 
 ### Uninstall the collector
 
-**Uninstalling deletes the four destination tables by default**, including saved history and checkpoints. Use `uninstall_keep_tables` to preserve `table_commits`, `collector_state`, `collector_events` and `collector_runs` for a later deployment.
+**Uninstalling keeps the four destination tables by default.** A later deployment to the same destination resumes from the saved checkpoints. Use `uninstall_delete_tables` to also delete `table_commits`, `collector_state`, `collector_events` and `collector_runs`. Commits that have expired from the source logs cannot be collected again.
 
-Run these commands from the bundle root with the same target, CLI profile and bundle variables used for deployment. The [bundle scripts](databricks.yml) run locally using uv and the CLI credentials. The caller needs permission to remove the bundle and, for the default cleanup, to read and delete its managed Delta tables. Use a dedicated destination for each deployment. Pause the schedule and let active runs finish before removing the collector.
+Run these commands from the bundle root with the same target, CLI profile and bundle variables used for deployment. The [bundle scripts](databricks.yml) run locally using uv and the CLI credentials. The caller needs permission to remove the bundle and, when deleting the tables, to read and delete those managed Delta tables. Use a dedicated destination for each deployment. Pause the schedule and let active runs finish before removing the collector.
 
-Preview the workspace, job and table actions first. For deployments with a named profile, add `--profile <name>` to each command.
+Preview the default removal first. For deployments with a named profile, add `--profile <name>` to each command.
 
 ```bash
 databricks bundle run -t dev uninstall_preview
 ```
 
-Choose **one** of the following commands. Review the plan and type the target name when prompted.
+Choose **one** of the following commands. Each prints its plan before making changes. Review it and type the target name when prompted.
 
 ```bash
-# Remove the collector and delete its four destination tables
+# Remove the collector and keep its tables
 databricks bundle run -t dev uninstall
 
-# Remove the collector and keep its tables
-databricks bundle run -t dev uninstall_keep_tables
+# Remove the collector and delete its four destination tables
+databricks bundle run -t dev uninstall_delete_tables
 ```
 
 The script checks the deployed job's destination and refuses to proceed during an active run. It uses `databricks bundle destroy` to remove the selected deployment's resources and files. The current bundle owns one scheduled job. The separate benchmark bundle, source tables and tags, destination schema, unrelated tables, service principal and usage policy remain in place.
 
-The default cleanup skips absent tables. Each existing table must be a managed Delta table with schema version 3 and the expected column names and types. Missing or incompatible metadata stops the uninstall before bundle removal. The script rechecks the planned tables after interactive confirmation and verifies each table's identity and schema again immediately before deletion. If a deletion fails or a table has been replaced, it stops and lists the remaining names for manual review. A failed bundle removal stops all table deletions. Use `uninstall_keep_tables` to remove the bundle without any table API calls.
+The default removal makes no table API calls. `uninstall_delete_tables` skips absent tables. Each existing table must be a managed Delta table with schema version 3 and the expected column names and types. Missing or incompatible metadata stops the uninstall before bundle removal. The script rechecks the planned tables after interactive confirmation and verifies each table's identity and schema again immediately before deletion. If a deletion fails or a table has been replaced, it stops and lists the remaining names for manual review. A failed bundle removal stops all table deletions.
 
-For unattended use, run [the underlying script](scripts/uninstall.py) directly with `--yes` to skip confirmation. It accepts `--keep-tables` and `--dry-run`.
+For unattended use, run [the underlying script](scripts/uninstall.py) directly with `--yes` to skip confirmation. It keeps the tables unless you pass `--delete-tables`. Add `--dry-run` to preview either mode.
 
 ### Configure tags and cost attribution
 

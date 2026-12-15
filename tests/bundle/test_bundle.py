@@ -274,7 +274,7 @@ def test_uninstall_commands_forward_target_and_mode(validate, cli_env, tmp_path)
     for key, flags in (
         ("uninstall_preview", ["--dry-run"]),
         ("uninstall", []),
-        ("uninstall_keep_tables", ["--keep-tables"]),
+        ("uninstall_delete_tables", ["--delete-tables"]),
     ):
         subprocess.run(
             ["databricks", "bundle", "run", "-t", "prod", key],

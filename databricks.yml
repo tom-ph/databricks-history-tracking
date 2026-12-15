@@ -16,8 +16,8 @@ scripts:
     content: uv run --no-sync python scripts/uninstall.py --dry-run
   uninstall:
     content: uv run --no-sync python scripts/uninstall.py
-  uninstall_keep_tables:
-    content: uv run --no-sync python scripts/uninstall.py --keep-tables
+  uninstall_delete_tables:
+    content: uv run --no-sync python scripts/uninstall.py --delete-tables
 
 artifacts:
   collector:

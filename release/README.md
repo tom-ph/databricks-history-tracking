@@ -75,9 +75,11 @@ runs to finish and run the following commands with the original settings.
 
 ```bash
 databricks bundle run -t dev uninstall_preview
-databricks bundle run -t dev uninstall_keep_tables
+databricks bundle run -t dev uninstall
 ```
 
-The preview shows the default cleanup plan without making changes.
-**The separate `uninstall` command deletes the four tables, including saved
-history and checkpoints, after confirmation.**
+The preview shows the plan without making changes. A later deployment to the same
+destination resumes from the saved checkpoints.
+
+**The separate `uninstall_delete_tables` command also deletes the four tables,
+including saved history and checkpoints, after confirmation.**
