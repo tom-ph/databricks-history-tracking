@@ -353,7 +353,7 @@ uv run ruff check
 uv run ruff format --check
 ```
 
-To check the wheel entry point, schedules, policy requirement and tag overrides, install the Databricks CLI and run the offline bundle tests. They also install the extracted ZIP in a fresh environment using the uv cache and validate both targets against a local HTTP server.
+To check the wheel entry point, schedules, policy requirement and tag overrides, install the Databricks CLI and run the bundle tests. No workspace is needed. They also install the extracted ZIP in a fresh environment, which needs access to the package index, and validate both targets against a local HTTP server.
 
 ```bash
 uv run pytest tests/bundle

@@ -141,7 +141,7 @@ entry.load()(['--help'])
     )
 
 
-def test_prebuilt_bundle_installs_and_resolves_offline(built_bundle, cli_env, tmp_path):
+def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
     dist = built_bundle
     [wheel] = dist.glob("*.whl")
     [bundle] = dist.glob("*.zip")
@@ -167,8 +167,9 @@ def test_prebuilt_bundle_installs_and_resolves_offline(built_bundle, cli_env, tm
     included = tmp_path / "dist" / wheel.name
     assert included.read_bytes() == wheel.read_bytes()
 
-    # Use the uv cache populated by uv sync, without the checkout's virtual environment.
-    env = dict(os.environ, UV_OFFLINE="1")
+    # Install as a user would, without the checkout's virtual environment. This needs the
+    # package index: uv sync reads URLs from the lockfile and never caches the index page.
+    env = dict(os.environ)
     for key in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "PYTHONPATH"):
         env.pop(key, None)
 
