@@ -1,0 +1,9 @@
+{
+  "service_principal_application_id": "<application-id>",
+  "destination_catalog": "<catalog>",
+  "destination_schema": "<schema>",
+  "tracking_tag_name": "history_tracking",
+  "exclude_catalogs": [],
+  "usage_policy_id": "",
+  "pause_status": "PAUSED"
+}

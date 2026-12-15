@@ -2,11 +2,11 @@
 
 This collector saves Delta commits from multiple tables in one place. The history stays available for queries after the commits expire from the source logs.
 
-> **Pre-alpha · v0.1 in development.** The [workspace check](#workspace-check) passed on serverless Standard, including recovery after a failed history read. [Next steps](#next-steps) include testing tag inheritance from a catalog.
+> **Pre-alpha · v0.1 in development.** The [workspace check](#workspace-check) passed on serverless Standard, including recovery after a failed history read. The [deployment ZIP](#build-the-deployment-zip) includes a prebuilt wheel.
 
 ## Why
 
-`DESCRIBE HISTORY` shows who changed a Delta table, which operation ran and which metrics it recorded. It works one table at a time, and the source log has a retention period of 30 days by default (`delta.logRetentionDuration`).
+`DESCRIBE HISTORY` shows who changed a Delta table, which operation ran and which metrics it recorded. It works one table at a time. The [history retention period](https://docs.databricks.com/aws/en/tables/history) defaults to 30 days (`delta.logRetentionDuration`).
 
 With the commits in one table, [a single SQL query](#example-queries) shows what changed across the sales schema. The system tables cover other parts of the picture.
 
@@ -19,7 +19,9 @@ With the commits in one table, [a single SQL query](#example-queries) shows what
 
 ## Deploy the daily serverless job
 
-The [bundle](databricks.yml) builds the wheel and deploys [one job](resources/collector.job.yml) running as a service principal. It checks every tracked table daily at **01:00 Europe/Berlin** on serverless Standard, with one active run at a time. The first run creates the four tables in an existing schema. Use a separate destination for each deployment.
+The [bundle](databricks.yml) deploys [one job](resources/collector.job.yml) running as a service principal. It checks every tracked table daily at **01:00 Europe/Berlin** on serverless Standard, with one active run at a time. The first run creates the four tables in an existing schema. Use a separate destination for each deployment.
+
+For a prebuilt ZIP, follow the [installation and upgrade guide](release/README.md) included as `README.md` in the archive. The commands below use the source checkout, which builds the wheel at deployment time.
 
 ### Prepare access
 
@@ -59,7 +61,7 @@ The same file accepts [collection settings](#many-small-tables) for `parallelism
 
 **Uninstalling deletes the four destination tables by default**, including saved history and checkpoints. Use `uninstall_keep_tables` to preserve `table_commits`, `collector_state`, `collector_events` and `collector_runs` for a later deployment.
 
-Run these commands from the repository root with the same target, CLI profile and bundle variables used for deployment. The [bundle scripts](databricks.yml) run locally using uv and the CLI credentials. The caller needs permission to remove the bundle and, for the default cleanup, to read and delete its managed Delta tables. Use a dedicated destination for each deployment. Pause the schedule and let active runs finish before removing the collector.
+Run these commands from the bundle root with the same target, CLI profile and bundle variables used for deployment. The [bundle scripts](databricks.yml) run locally using uv and the CLI credentials. The caller needs permission to remove the bundle and, for the default cleanup, to read and delete its managed Delta tables. Use a dedicated destination for each deployment. Pause the schedule and let active runs finish before removing the collector.
 
 Preview the workspace, job and table actions first. For deployments with a named profile, add `--profile <name>` to each command.
 
@@ -349,7 +351,7 @@ uv run ruff check
 uv run ruff format --check
 ```
 
-To check the wheel entry point, schedules, policy requirement and tag overrides, install the Databricks CLI and run the offline bundle tests. They build a fresh wheel in a temporary directory and use a local HTTP server.
+To check the wheel entry point, schedules, policy requirement and tag overrides, install the Databricks CLI and run the offline bundle tests. They also install the extracted ZIP in a fresh environment using the uv cache and validate both targets against a local HTTP server.
 
 ```bash
 uv run pytest tests/bundle
@@ -360,6 +362,24 @@ The integration tests use local Spark and Delta Lake. Use a JDK 17 or 21 on Linu
 ```bash
 uv run --group spark pytest tests/spark
 ```
+
+### Build the deployment ZIP
+
+From the repository root, run the [packaging script](scripts/build_bundle.py) after `uv sync --locked`.
+
+```bash
+uv run --no-sync python scripts/build_bundle.py
+```
+
+`dist/release/` contains the following files for the version in `pyproject.toml`.
+
+| File | Contents |
+|---|---|
+| `databricks-history-tracking-<version>-bundle.zip` | Deployment configuration, wheel, pinned requirements, uninstall script, example overrides, guide and license |
+| `databricks_history_tracking-<version>-py3-none-any.whl` | The same wheel included in the ZIP |
+| `SHA256SUMS` | SHA-256 digests of the ZIP and wheel |
+
+The ZIP references the exact wheel filename and preserves its version across deployments. Use the same ZIP in each environment and keep overrides separate. The [example configuration](release/variable-overrides.example.json) starts with the schedule paused.
 
 ### Workspace check
 
@@ -433,8 +453,7 @@ The fastest trial used 16 workers and groups of 4 tables, taking 657 seconds and
 
 ### Before v0.1
 
-- Check that tables inherit the tracking tag from their catalog and that a schema or table can override it.
-- Repeat the gap check on a workspace table whose Delta log has aged past a saved checkpoint.
+Review the [release notes](#changelog) and build the [deployment ZIP](#build-the-deployment-zip) from the release commit.
 
 ### For v0.2
 

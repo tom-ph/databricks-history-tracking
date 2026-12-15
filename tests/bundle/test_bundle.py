@@ -1,6 +1,9 @@
 """Resolve the real bundle with a local stand-in for the workspace. Never deploy."""
 
+import hashlib
 import json
+import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -13,6 +16,17 @@ from databricks_history_tracking.main import _arguments
 
 ROOT = Path(__file__).resolve().parents[2]
 PRINCIPAL = "00000000-0000-0000-0000-000000000001"
+
+
+@pytest.fixture(scope="module")
+def built_bundle(tmp_path_factory):
+    root = tmp_path_factory.mktemp("build")
+    subprocess.run(
+        [sys.executable, ROOT / "scripts/build_bundle.py", "--out-dir", root / "dist"],
+        cwd=ROOT,
+        check=True,
+    )
+    return root
 
 
 @pytest.fixture
@@ -62,7 +76,7 @@ def task_args(job):
     return _arguments(params)
 
 
-def test_daily_serverless_job_and_wheel(validate, tmp_path):
+def test_daily_serverless_job_and_wheel(validate, built_bundle):
     job = validate()
     assert job["max_concurrent_runs"] == 1
     assert job["performance_target"] == "STANDARD"
@@ -95,9 +109,7 @@ def test_daily_serverless_job_and_wheel(validate, tmp_path):
     assert environment["spec"]["environment_version"] == "6"
     assert "job_clusters" not in job
     [pattern] = environment["spec"]["dependencies"]
-    # Never pick up an old wheel left behind by a local deployment.
-    subprocess.run(["uv", "build", "--wheel", "--out-dir", tmp_path / "dist"], cwd=ROOT, check=True)
-    [wheel] = tmp_path.glob(pattern)
+    [wheel] = built_bundle.glob(pattern)
     with ZipFile(wheel) as archive:
         assert not any("benchmark" in name or "cost_tags" in name for name in archive.namelist())
     # Import the installed entry point from the wheel alone, without the editable checkout.
@@ -123,6 +135,73 @@ entry.load()(['--help'])
         ],
         check=True,
     )
+
+
+def test_prebuilt_bundle_installs_and_resolves_offline(built_bundle, cli_env, tmp_path):
+    dist = built_bundle / "dist"
+    [wheel] = dist.glob("*.whl")
+    [bundle] = dist.glob("*.zip")
+    version = wheel.name.split("-")[1]
+    assert bundle.name == f"databricks-history-tracking-{version}-bundle.zip"
+    assert (dist / "SHA256SUMS").read_text().splitlines() == [
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}" for path in (wheel, bundle)
+    ]
+    with ZipFile(bundle) as archive:
+        assert set(archive.namelist()) == {
+            ".python-version",
+            "LICENSE",
+            "README.md",
+            "databricks.yml",
+            f"dist/{wheel.name}",
+            "requirements.txt",
+            "resources/collector.job.yml",
+            "resources/cost_tags.py",
+            "scripts/uninstall.py",
+            "variable-overrides.example.json",
+        }
+        archive.extractall(tmp_path)
+    included = tmp_path / "dist" / wheel.name
+    assert included.read_bytes() == wheel.read_bytes()
+
+    # Use the uv cache populated by uv sync, without the checkout's virtual environment.
+    env = dict(os.environ, UV_OFFLINE="1")
+    for key in ("VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "PYTHONPATH"):
+        env.pop(key, None)
+
+    def uv(*args):
+        subprocess.run(["uv", *args], cwd=tmp_path, env=env, check=True, timeout=60)
+
+    uv("venv", "--python", sys.executable)
+    uv("pip", "install", "--python", ".venv", "--require-hashes", "-r", "requirements.txt")
+
+    values = json.loads((tmp_path / "variable-overrides.example.json").read_text())
+    values.update(
+        service_principal_application_id=PRINCIPAL,
+        destination_catalog="governance",
+        destination_schema="history",
+        usage_policy_id="example-policy",
+    )
+    for target in ("dev", "prod"):
+        overrides = tmp_path / ".databricks" / "bundle" / target / "variable-overrides.json"
+        overrides.parent.mkdir(parents=True, exist_ok=True)
+        overrides.write_text(json.dumps(values))
+        config = json.loads(
+            subprocess.check_output(
+                ["databricks", "bundle", "validate", "--strict", "-t", target, "-o", "json"],
+                cwd=tmp_path,
+                env=cli_env,
+                timeout=60,
+            )
+        )
+        assert not config.get("artifacts")
+        job = config["resources"]["jobs"]["collector"]
+        assert job["schedule"]["pause_status"] == "PAUSED"
+        assert task_args(job).destination_catalog == "governance"
+        [environment] = job["environments"]
+        [dependency] = environment["spec"]["dependencies"]
+        assert tmp_path / dependency == included
+    preview = config["scripts"]["uninstall_preview"]["content"]
+    subprocess.run([*shlex.split(preview), "--help"], cwd=tmp_path, env=env, check=True, timeout=60)
 
 
 def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):

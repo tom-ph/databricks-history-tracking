@@ -35,6 +35,9 @@ version = "0.1.0.dev0"
 source = { editable = "." }
 
 [package.dev-dependencies]
+deploy = [
+    { name = "databricks-bundles" },
+]
 dev = [
     { name = "databricks-bundles" },
     { name = "pytest" },
@@ -48,6 +51,7 @@ spark = [
 [package.metadata]
 
 [package.metadata.requires-dev]
+deploy = [{ name = "databricks-bundles", specifier = ">=1.31.0" }]
 dev = [
     { name = "databricks-bundles", specifier = ">=1.31.0" },
     { name = "pytest", specifier = ">=9.2.0" },
