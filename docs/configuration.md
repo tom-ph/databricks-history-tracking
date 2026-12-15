@@ -1,0 +1,223 @@
+# Configuration
+
+This page lists every parameter of the collector bundle. Only three are required.
+
+- [Set parameters](#set-parameters)
+- [Parameter summary](#parameter-summary)
+- [Identity and destination](#identity-and-destination)
+- [Table selection](#table-selection)
+- [Schedule](#schedule)
+- [Performance](#performance)
+- [Tags and billing](#tags-and-billing)
+- [Targets](#targets)
+- [Fixed job settings](#fixed-job-settings)
+- [Complete example](#complete-example)
+
+## Set parameters
+
+Create `.databricks/bundle/<target>/variable-overrides.json` in the bundle directory. `<target>` is `dev` or `prod`, see [targets](#targets). This is the smallest valid file for `dev`. The `prod` target also requires [`usage_policy_id`](#usage_policy_id).
+
+```json
+{
+  "service_principal_application_id": "<application-id>",
+  "destination_catalog": "governance",
+  "destination_schema": "history"
+}
+```
+
+Changes take effect at the next `databricks bundle deploy`. If a parameter is set in several places, the first of these wins.
+
+1. The `--var="name=value"` command-line flag
+2. The `BUNDLE_VAR_<name>` environment variable
+3. `variable-overrides.json`
+4. The value set by the target in [databricks.yml](../databricks.yml)
+5. The default
+
+`exclude_catalogs` and `job_tags` are a list and a map. Set them in the file. The flag and environment variable do not support them.
+
+> **Check the spelling of parameter names.** The CLI ignores unknown names in `variable-overrides.json` without a warning, even with `--strict`. To see the values in use, run `databricks bundle validate --strict -t <target> -o json` and look under `variables`.
+
+## Parameter summary
+
+| Parameter | Default | Purpose |
+|---|---|---|
+| [`service_principal_application_id`](#service_principal_application_id) | **Required** | Identity that runs the job |
+| [`destination_catalog`](#destination_catalog) | **Required** | Catalog of the four collector tables |
+| [`destination_schema`](#destination_schema) | **Required** | Schema of the four collector tables |
+| [`tracking_tag_name`](#tracking_tag_name) | `history_tracking` | Tag that selects the tables to track |
+| [`exclude_catalogs`](#exclude_catalogs) | `[]` | Catalogs to skip regardless of tags |
+| [`quartz_cron_expression`](#quartz_cron_expression) | `0 0 1 * * ?` | When the job runs |
+| [`timezone_id`](#timezone_id) | `Europe/Berlin` | Time zone of the schedule |
+| [`pause_status`](#pause_status) | `UNPAUSED` | Whether the schedule is active |
+| [`parallelism`](#parallelism) | `16` | Concurrent history requests |
+| [`history_batch_size`](#history_batch_size) | `16` | Tables per history request |
+| [`write_batch_size`](#write_batch_size) | `10000` | Rows per write |
+| [`job_tags`](#job_tags) | Four tags | Tags on the Databricks job |
+| [`usage_policy_id`](#usage_policy_id) | Empty | Serverless usage policy for billing |
+| [`require_usage_policy`](#require_usage_policy) | `false` in `dev`, `true` in `prod` | Whether a deployment needs a usage policy |
+
+## Identity and destination
+
+### `service_principal_application_id`
+
+**Required.** Application ID (a UUID) of the service principal that runs the job. Do not use its display name or numeric ID.
+
+The service principal must already exist. The bundle does not create it. The identity that deploys the bundle needs the Service Principal User role on it. See the [installation guide](../release/README.md#prepare-the-workspace) for the Unity Catalog permissions.
+
+If you change it later, grant the new service principal `SELECT` and `MODIFY` on the existing collector tables.
+
+### `destination_catalog`
+
+**Required.** Existing catalog that contains the destination schema.
+
+### `destination_schema`
+
+**Required.** Existing schema where the first run creates `table_commits`, `collector_state`, `collector_events` and `collector_runs`. The collector does not create the schema.
+
+Use a dedicated schema for each deployment. If you point a deployment at a new schema, collection starts again from the commits still in the source logs. The tables in the previous schema stay in place.
+
+## Table selection
+
+### `tracking_tag_name`
+
+Name of the Unity Catalog tag that selects tables. The accepted tag values are `full` and `disabled`, as described in [selecting tables](selecting-tables.md). Change the name if your organization has a naming standard for tags or if two deployments need different selections.
+
+Tables that are no longer selected keep their saved commits and checkpoints.
+
+### `exclude_catalogs`
+
+List of catalogs to skip, even when a schema or table in them is tagged `full`. Use it, for example, to keep a test deployment away from production catalogs that its service principal can see.
+
+```json
+{"exclude_catalogs": ["sales_prod", "finance_prod"]}
+```
+
+- Names match exactly, ignoring case and surrounding spaces. Wildcards are not supported.
+- New catalogs are included unless you list them.
+- Removing a catalog from the list resumes collection from its saved checkpoints.
+
+## Schedule
+
+### `quartz_cron_expression`
+
+[Quartz cron expression](https://www.quartz-scheduler.org/documentation/quartz-2.3.0/tutorials/crontrigger.html) with seconds as the first field.
+
+| Example | Schedule |
+|---|---|
+| `0 0 1 * * ?` | Every day at 01:00 (default) |
+| `0 0 * * * ?` | Every hour |
+| `0 0 6 ? * MON-FRI` | Weekdays at 06:00 |
+
+Every run checks all tracked tables, so more frequent runs cost more. They do not create duplicates. Keep the interval well below the log retention of your tables, which is 30 days by default. Commits that expire between two runs are lost.
+
+### `timezone_id`
+
+Time zone of the schedule, as a Java time zone ID such as `UTC` or `America/New_York`.
+
+### `pause_status`
+
+`UNPAUSED` activates the schedule as soon as you deploy. `PAUSED` keeps the job available for manual runs only. Use uppercase. Other values fail validation.
+
+The example file in the deployment ZIP sets `PAUSED`, so you can check a manual run first.
+
+## Performance
+
+The defaults suit most deployments. See [tuning](costs.md#tuning) for when to change them.
+
+These three parameters must be whole numbers of at least 1. An invalid value passes `bundle validate` and makes the job run fail.
+
+### `parallelism`
+
+Maximum number of history requests running at the same time. Lower it if the first load of many long histories uses too much memory.
+
+### `history_batch_size`
+
+Maximum number of tables read in one SQL request. Set it to `1` to read every table separately.
+
+### `write_batch_size`
+
+Maximum number of rows per `MERGE`. It also limits how many table reads are held in memory before the collector verifies and saves them. The history of a single table can exceed this limit.
+
+## Tags and billing
+
+### `job_tags`
+
+Tags shown on the Databricks job. Each run also saves them in `collector_runs.job_tags`. The defaults are as follows.
+
+| Tag | Default value |
+|---|---|
+| `application` | `databricks-history-tracking` |
+| `component` | `collector` |
+| `environment` | The target name |
+| `managed_by` | `databricks-bundle` |
+
+Your map **replaces all the defaults**. Repeat the ones you want to keep, or use `{}` for no tags.
+
+```json
+{"job_tags": {"CostCenter": "0042", "Team": "Data Platform"}}
+```
+
+Databricks allows up to 25 tags per job. Keys cannot be empty and values must be strings, so write `"0042"` and not `42`. Do not put sensitive data in tags.
+
+These tags are separate from the billing tags, which come from the [usage policy](#usage_policy_id).
+
+### `usage_policy_id`
+
+ID of an existing [serverless usage policy](https://docs.databricks.com/aws/en/admin/usage/budget-policies). The tags of the policy appear in `system.billing.usage`, so you can [attribute the cost of the job](costs.md#attribute-serverless-usage). The identity that deploys the bundle needs permission to use the policy.
+
+If you leave it empty, Databricks can apply a default policy. The collector then records no policy ID.
+
+### `require_usage_policy`
+
+`true` rejects validation and deployment when `usage_policy_id` is empty. The default is `true` for the `prod` target and `false` for `dev`.
+
+To deploy `prod` without a usage policy, set it to `false`.
+
+## Targets
+
+A target is a separate deployment of the bundle, selected with `-t <target>`. Each one has its own job and its own `variable-overrides.json`.
+
+| Target | Job name | Usage policy |
+|---|---|---|
+| `dev` | `databricks-history-tracking-dev` | Optional |
+| `prod` | `databricks-history-tracking-prod` | Required by default |
+
+There are no other differences between the two. Without `-t`, the CLI uses `dev`.
+
+Always deploy a target with the same identity. By default, the CLI stores the deployment under the workspace folder of that identity, so a different one would create a second job.
+
+## Fixed job settings
+
+These settings are part of the [job definition](../resources/collector.job.yml) and have no parameter.
+
+| Setting | Value |
+|---|---|
+| Compute | Serverless, performance target `STANDARD` |
+| Serverless environment version | `6` |
+| Concurrent runs | 1 |
+
+## Complete example
+
+```json
+{
+  "service_principal_application_id": "<application-id>",
+  "destination_catalog": "governance",
+  "destination_schema": "history",
+  "tracking_tag_name": "history_tracking",
+  "exclude_catalogs": ["sandbox"],
+  "quartz_cron_expression": "0 0 1 * * ?",
+  "timezone_id": "Europe/Rome",
+  "pause_status": "UNPAUSED",
+  "parallelism": 16,
+  "history_batch_size": 16,
+  "write_batch_size": 10000,
+  "job_tags": {
+    "application": "databricks-history-tracking",
+    "CostCenter": "0042"
+  },
+  "usage_policy_id": "<policy-id>",
+  "require_usage_policy": "true"
+}
+```
+
+The [benchmark bundle](../scripts/benchmark/README.md#configure-the-bundle) is a separate deployment with its own parameters.

@@ -1,85 +1,140 @@
-# Databricks history tracking
+# Installation guide
 
-This bundle deploys one daily collector on serverless Standard. The job uses the wheel
-in `dist/`. The same ZIP works for both `dev` and `prod`.
+This guide deploys the collector from the release ZIP. The ZIP contains a prebuilt
+wheel, the bundle configuration and this guide as `README.md`.
 
-## Prepare the deployment
+The bundle has two targets, `dev` and `prod`. Replace `<target>` with one of them in
+every command. They differ only in the job name and in the usage policy, which `prod`
+requires by default.
 
-Check the ZIP against the SHA-256 digest from the release, then extract it into an
-empty directory. Keep both `.python-version` and the directory structure intact.
-Run the commands below from that directory with [uv](https://docs.astral.sh/uv/)
-and [Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install)
-1.17.0 or later.
+## Prepare the workspace
+
+On your machine, install [uv](https://docs.astral.sh/uv/) and
+[Databricks CLI](https://docs.databricks.com/aws/en/dev-tools/cli/install) 1.17.0 or
+later. Authenticate the CLI to a workspace with Unity Catalog and serverless compute.
+
+The bundle does not create the following objects. Prepare them first.
+
+1. **Service principal.** It runs the job. Note its application ID. The identity that
+   deploys the bundle needs the
+   [Service Principal User role](https://docs.databricks.com/aws/en/dev-tools/bundles/run-as)
+   on it and permission to create jobs.
+2. **Destination schema.** Use a dedicated schema for each deployment. The first run
+   creates four tables in it. Restrict access, because the history can include user names
+   and values used in query filters.
+3. **Usage policy**, for `prod`. Use an existing
+   [serverless usage policy](https://docs.databricks.com/aws/en/admin/usage/budget-policies)
+   that the deploying identity can select.
+
+Then grant the service principal these privileges.
+
+| Location | Privileges |
+|---|---|
+| Destination | `USE CATALOG`, `USE SCHEMA`, `CREATE TABLE` |
+| Tracked tables | `USE CATALOG`, `USE SCHEMA`, `SELECT` |
+
+```sql
+CREATE SCHEMA governance.history;
+GRANT USE CATALOG ON CATALOG governance TO `<application-id>`;
+GRANT USE SCHEMA, CREATE TABLE ON SCHEMA governance.history TO `<application-id>`;
+
+GRANT USE CATALOG ON CATALOG main TO `<application-id>`;
+GRANT USE SCHEMA, SELECT ON SCHEMA main.sales TO `<application-id>`;
+```
+
+If the four tables already exist and another identity created them, also grant `SELECT`
+and `MODIFY` on them.
+
+## Install the tools
+
+Check the ZIP against the SHA-256 digest in the release, then extract it into an empty
+directory. Run all the following commands from that directory.
 
 ```bash
 uv venv
 uv pip install --python .venv --require-hashes -r requirements.txt
 ```
 
-The local environment runs the bundle configuration and uninstall scripts. The
-collector comes from the included wheel. The pinned Databricks bundle tooling needs
-an accessible package index, mirror or populated uv cache.
+This needs a Python package index, an internal mirror or a populated uv cache. The
+collector itself comes from the wheel in `dist/`.
 
-Authenticate the CLI to the intended workspace. The deployer needs to create jobs,
-upload the wheel and run jobs as the service principal. That principal needs read
-access to the uploaded wheel and the following Unity Catalog privileges.
-
-| Location | Privileges |
-|---|---|
-| Tracked sources | `USE CATALOG`, `USE SCHEMA`, `SELECT` |
-| Existing destination schema | `USE CATALOG`, `USE SCHEMA`, `CREATE TABLE` |
-| Existing collector tables | `SELECT`, `MODIFY` |
-
-Use a dedicated destination per deployment. Restrict access to it because history
-can include user names and predicates.
-
-## Configure and run
+## Configure
 
 Copy `variable-overrides.example.json` to
-`.databricks/bundle/dev/variable-overrides.json`, creating the directories as needed.
-Replace the placeholders with the service principal application ID, destination
-catalog and schema. Keep credentials outside the file. For production use
-`.databricks/bundle/prod/variable-overrides.json`, set `usage_policy_id` and use
-`-t prod` throughout. Use the same CLI profile for each command on a target.
+`.databricks/bundle/<target>/variable-overrides.json`, creating the directories as needed.
+Set the application ID, the destination catalog and schema, and the usage policy for
+`prod`. The example leaves the schedule paused, so you can check a manual run first.
 
-Check the source tags visible to the service principal before the first run.
-`history_tracking=full` selects Delta tables and `disabled` skips them. Table tags
-override schema tags, which override catalog tags. The first run reads all retained
-history for the selected tables. To skip entire catalogs, list their exact names
-in `exclude_catalogs`. The example leaves the schedule paused.
+Keep credentials out of this file. Keep a copy outside the extracted directory to reuse it
+with the next version.
 
-```bash
-databricks bundle validate --strict -t dev
-databricks bundle deploy -t dev
-databricks bundle run -t dev collector
+The
+[configuration reference](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/configuration.md)
+describes every parameter.
+
+## Select the first tables
+
+Start with one schema. The first run reads all the history still available for the
+selected tables.
+
+```sql
+ALTER SCHEMA main.sales SET TAGS ('history_tracking' = 'full');
 ```
 
-Check the latest `collector_runs` row for the expected version, status and table
-count. A job can finish successfully with a `PARTIAL` collection or zero tables.
-Compare `collector_state` with the expected sources, inspect `table_commits` and
-review `collector_events` for gaps or invalid tags.
+The tag also works on catalogs and single tables. Use `disabled` to skip a schema or a
+table. See
+[selecting tables](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/selecting-tables.md)
+for the rules.
 
-To schedule daily collection at 01:00 Europe/Berlin, set `pause_status` to
-`UNPAUSED` and deploy again. Keep the overrides outside the extracted directory
-as well so they can be reused with the next version.
-
-## Upgrade or remove
-
-For an upgrade, check the release notes for schema changes. Pause the schedule,
-wait for active runs to finish, then deploy the new ZIP from a fresh directory
-using the same workspace, deployer, target and destination. The collector resumes
-from the saved checkpoints. An upgrade requires no uninstall.
-
-To remove the job and keep the four tables, pause the schedule, wait for active
-runs to finish and run the following commands with the original settings.
+## Deploy and run
 
 ```bash
-databricks bundle run -t dev uninstall_preview
-databricks bundle run -t dev uninstall
+databricks bundle validate --strict -t <target>
+databricks bundle deploy -t <target>
+databricks bundle run -t <target> collector
 ```
 
-The preview shows the plan without making changes. A later deployment to the same
-destination resumes from the saved checkpoints.
+With a named CLI profile, add `--profile <name>` to each command.
 
-**The separate `uninstall_delete_tables` command also deletes the four tables,
-including saved history and checkpoints, after confirmation.**
+Check the latest run. The job can succeed even if some tables failed (`PARTIAL`) or no
+table was selected.
+
+```sql
+SELECT status, collector_version, tables_checked, tables_failed, commits_collected
+FROM governance.history.collector_runs
+ORDER BY started_at DESC LIMIT 1;
+```
+
+If the number of tables is what you expect, set `pause_status` to `UNPAUSED` and deploy
+again. The job then runs every day at 01:00 Europe/Berlin, unless you change the schedule.
+
+## Upgrade
+
+1. Read the release notes for changes to the destination tables.
+2. Pause the schedule and wait for active runs to finish.
+3. Extract the new ZIP into a new directory and repeat [Install the tools](#install-the-tools).
+4. Copy your `variable-overrides.json` and deploy to the same target with the same identity.
+
+The collector resumes from its saved checkpoints. Do not uninstall the old version first.
+
+## Uninstall
+
+Pause the schedule and wait for active runs to finish. Each command below shows its plan and
+asks for confirmation, except the preview, which changes nothing.
+
+```bash
+# Show what would be removed
+databricks bundle run -t <target> uninstall_preview
+
+# Remove the job and keep the four tables
+databricks bundle run -t <target> uninstall
+```
+
+If you deploy again to the same destination, the collector resumes from the saved
+checkpoints.
+
+**To also delete the four tables, with all the saved history**, run this command instead.
+
+```bash
+databricks bundle run -t <target> uninstall_delete_tables
+```

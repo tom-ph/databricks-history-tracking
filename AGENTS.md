@@ -17,4 +17,4 @@
 - Describe the net user-facing changes since the last published release. Maintain fragments in `changelog.d/` in the same commit as the change. Skip internal refactoring, tests, CI and internal documentation.
 - Use `added` for new features, including the first release. Fold fixes and revisions into the existing fragment. Delete it if the feature is withdrawn before release.
 - Reserve `fixed`, `changed` and `removed` for previously released behavior. Use `changed` for revisions to a published data contract and link to any required migration.
-- Use a unique `+<slug>.<type>.md` filename and a short English note without a leading bullet. Update `CHANGELOG.md` only through [Towncrier](README.md#changelog) at release time.
+- Use a unique `+<slug>.<type>.md` filename and a short English note without a leading bullet. Update `CHANGELOG.md` only through [Towncrier](docs/development.md#changelog) at release time.
