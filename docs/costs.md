@@ -53,7 +53,7 @@ These results come from one run per configuration on 9,900 synthetic Delta table
 
 Treat them as a relative comparison.
 
-- The job runs on serverless Standard, which has not been measured at this scale.
+- The job runs in `STANDARD` mode by default, which has not been measured at this scale.
 - The collector has since added a check of table IDs after each read. Its cost is not included.
 - First loads and long histories behave differently from this daily workload.
 - DBUs include the benchmark notebook and exclude its coordinator.
@@ -67,5 +67,6 @@ Every run checks all tracked tables, so cost depends mostly on the number of tab
 | Goal | Change |
 |---|---|
 | Lower cost | Run less often with [`quartz_cron_expression`](configuration.md#quartz_cron_expression), within the log retention of your tables |
+| Shorter runs | Set [`serverless_performance_mode`](configuration.md#serverless_performance_mode) to `PERFORMANCE_OPTIMIZED`. It usually costs more |
 | Less memory on a first load | Lower [`parallelism`](configuration.md#parallelism), then [`write_batch_size`](configuration.md#write_batch_size). Tagging a few schemas at a time also helps |
 | Isolate problems with grouped reads | Set [`history_batch_size`](configuration.md#history_batch_size) to `1` |

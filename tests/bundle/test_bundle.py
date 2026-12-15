@@ -220,6 +220,7 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
         usage_policy_id="example-policy",
         tracking_tag_name="custom_tracking",
         exclude_catalogs=["dev", "team's test"],
+        serverless_performance_mode="PERFORMANCE_OPTIMIZED",
         parallelism="4",
         history_batch_size="1",
         write_batch_size="500",
@@ -233,6 +234,7 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
     assert args.job_tags == job["tags"] == tags
     assert args.usage_policy_id == job["usage_policy_id"] == "example-policy"
     assert args.tracking_tag_name == "custom_tracking"
+    assert job["performance_target"] == "PERFORMANCE_OPTIMIZED"
     assert args.exclude_catalogs == ["dev", "team's test"]
     assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (4, 1, 500)
 
@@ -247,6 +249,10 @@ def test_allow_no_tags_or_policy_when_explicitly_configured(validate):
 
 def test_prod_requires_explicit_policy_by_default(validate):
     validate("prod", error="usage_policy_id is required")
+
+
+def test_reject_unknown_performance_mode_before_deployment(validate):
+    validate(serverless_performance_mode="FAST", error="FAST")
 
 
 def test_reject_too_many_job_tags_before_deployment(validate):

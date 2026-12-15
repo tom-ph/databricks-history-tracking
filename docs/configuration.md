@@ -49,6 +49,7 @@ Changes take effect at the next `databricks bundle deploy`. If a parameter is se
 | [`quartz_cron_expression`](#quartz_cron_expression) | `0 0 1 * * ?` | When the job runs |
 | [`timezone_id`](#timezone_id) | `Europe/Berlin` | Time zone of the schedule |
 | [`pause_status`](#pause_status) | `UNPAUSED` | Whether the schedule is active |
+| [`serverless_performance_mode`](#serverless_performance_mode) | `STANDARD` | Lower cost or faster runs |
 | [`parallelism`](#parallelism) | `16` | Concurrent history requests |
 | [`history_batch_size`](#history_batch_size) | `16` | Tables per history request |
 | [`write_batch_size`](#write_batch_size) | `10000` | Rows per write |
@@ -124,19 +125,34 @@ The example file in the deployment ZIP sets `PAUSED`, so you can check a manual 
 
 The defaults suit most deployments. See [tuning](costs.md#tuning) for when to change them.
 
-These three parameters must be whole numbers of at least 1. An invalid value passes `bundle validate` and makes the job run fail.
+### `serverless_performance_mode`
+
+[Serverless performance mode](https://docs.databricks.com/aws/en/compute/serverless/performance-modes) of the job. Use uppercase. Other values fail validation.
+
+| Value | Use it when |
+|---|---|
+| `STANDARD` (default) | Cost matters more than start time, as for a nightly run |
+| `PERFORMANCE_OPTIMIZED` | The job must start and finish sooner, for example with an hourly schedule or a large first load. It usually costs more |
+
+To use another mode for a single run, leave the parameter as it is and start the job with the CLI. The job ID is in its URL, shown by `databricks bundle summary -t <target>`.
+
+```bash
+databricks jobs run-now <job-id> --performance-target PERFORMANCE_OPTIMIZED
+```
 
 ### `parallelism`
 
-Maximum number of history requests running at the same time. Lower it if the first load of many long histories uses too much memory.
+Maximum number of history requests running at the same time. Whole number of at least 1. Lower it if the first load of many long histories uses too much memory.
 
 ### `history_batch_size`
 
-Maximum number of tables read in one SQL request. Set it to `1` to read every table separately.
+Maximum number of tables read in one SQL request. Whole number of at least 1. Set it to `1` to read every table separately.
 
 ### `write_batch_size`
 
-Maximum number of rows per `MERGE`. It also limits how many table reads are held in memory before the collector verifies and saves them. The history of a single table can exceed this limit.
+Maximum number of rows per `MERGE`. Whole number of at least 1. It also limits how many table reads are held in memory before the collector verifies and saves them. The history of a single table can exceed this limit.
+
+> An invalid `parallelism`, `history_batch_size` or `write_batch_size` passes `bundle validate` and makes the job run fail.
 
 ## Tags and billing
 
@@ -192,7 +208,7 @@ These settings are part of the [job definition](../resources/collector.job.yml) 
 
 | Setting | Value |
 |---|---|
-| Compute | Serverless, performance target `STANDARD` |
+| Compute | Serverless |
 | Serverless environment version | `6` |
 | Concurrent runs | 1 |
 
@@ -208,6 +224,7 @@ These settings are part of the [job definition](../resources/collector.job.yml) 
   "quartz_cron_expression": "0 0 1 * * ?",
   "timezone_id": "Europe/Rome",
   "pause_status": "UNPAUSED",
+  "serverless_performance_mode": "STANDARD",
   "parallelism": 16,
   "history_batch_size": 16,
   "write_batch_size": 10000,

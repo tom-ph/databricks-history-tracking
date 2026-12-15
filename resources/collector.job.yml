@@ -5,7 +5,7 @@ resources:
       run_as:
         service_principal_name: ${var.service_principal_application_id}
       max_concurrent_runs: 1
-      performance_target: STANDARD
+      performance_target: ${var.serverless_performance_mode}
       schedule:
         quartz_cron_expression: ${var.quartz_cron_expression}
         timezone_id: ${var.timezone_id}

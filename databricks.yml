@@ -46,6 +46,9 @@ variables:
     description: Source catalogs to skip regardless of tracking tags.
     type: complex
     default: []
+  serverless_performance_mode:
+    description: STANDARD for lower cost or PERFORMANCE_OPTIMIZED for faster runs.
+    default: STANDARD
   parallelism:
     default: 16
   history_batch_size:
