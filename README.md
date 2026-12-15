@@ -340,7 +340,9 @@ Discovery reads the three tag levels in one SQL query and requests a paginated t
 
 ## Local development
 
-On every push and pull request, [GitHub Actions](.github/workflows/ci.yml) runs two jobs in parallel. One checks formatting, lint, unit tests, the built wheel and bundle configuration. The other runs the Spark and Delta Lake tests on Linux with Java 21. Neither job needs a Databricks workspace.
+On branch pushes and pull requests, [GitHub Actions](.github/workflows/ci.yml) runs two jobs in parallel. One checks formatting, lint, unit tests, the built wheel and bundle configuration. The other runs the Spark and Delta Lake tests on Linux with Java 21. Neither job needs a Databricks workspace.
+
+On pushes to `main`, the CI run's **Artifacts** section provides `databricks-history-tracking-<commit-sha>`. It contains the tested deployment ZIP, wheel and `SHA256SUMS`.
 
 The package requires Python 3.10 or later. The repository pins Python 3.12 for development with `uv`. Run the unit tests and code checks from the repository root.
 
@@ -426,7 +428,14 @@ uv version 0.1.0
 uv run towncrier build --yes --version 0.1.0
 ```
 
-Review the generated notes and fragment deletions. Commit them with `pyproject.toml` and `uv.lock`, then tag the release commit `v0.1.0`.
+Review the generated notes and fragment deletions. Commit them with `pyproject.toml` and `uv.lock`. Once that commit is on `main` and CI has passed, create and push the version tag manually.
+
+```bash
+git tag v0.1.0 <release-commit-sha>
+git push origin v0.1.0
+```
+
+The [release workflow](.github/workflows/release.yml) checks the tag against the project version and changelog, downloads the successful `main` build for that exact commit, verifies the checksums and publishes all three files on GitHub Releases with the Towncrier notes. If the artifact has expired, rerun CI for that commit and then rerun the release workflow.
 
 ## Benchmarks
 
@@ -453,7 +462,7 @@ The fastest trial used 16 workers and groups of 4 tables, taking 657 seconds and
 
 ### Before v0.1
 
-Review the [release notes](#changelog) and build the [deployment ZIP](#build-the-deployment-zip) from the release commit.
+Review the [release notes](#changelog) and the CI artifact for the release commit before tagging `v0.1.0`.
 
 ### For v0.2
 

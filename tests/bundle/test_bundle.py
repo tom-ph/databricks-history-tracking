@@ -20,13 +20,16 @@ PRINCIPAL = "00000000-0000-0000-0000-000000000001"
 
 @pytest.fixture(scope="module")
 def built_bundle(tmp_path_factory):
-    root = tmp_path_factory.mktemp("build")
+    # CI uploads these exact files after validation. Local tests build in isolation.
+    if directory := os.environ.get("DHT_BUNDLE_DIR"):
+        return Path(directory).resolve()
+    dist = tmp_path_factory.mktemp("build") / "dist"
     subprocess.run(
-        [sys.executable, ROOT / "scripts/build_bundle.py", "--out-dir", root / "dist"],
+        [sys.executable, ROOT / "scripts/build_bundle.py", "--out-dir", dist],
         cwd=ROOT,
         check=True,
     )
-    return root
+    return dist
 
 
 @pytest.fixture
@@ -109,7 +112,8 @@ def test_daily_serverless_job_and_wheel(validate, built_bundle):
     assert environment["spec"]["environment_version"] == "6"
     assert "job_clusters" not in job
     [pattern] = environment["spec"]["dependencies"]
-    [wheel] = built_bundle.glob(pattern)
+    [wheel] = built_bundle.glob("*.whl")
+    assert Path("dist", wheel.name).match(pattern)
     with ZipFile(wheel) as archive:
         assert not any("benchmark" in name or "cost_tags" in name for name in archive.namelist())
     # Import the installed entry point from the wheel alone, without the editable checkout.
@@ -138,7 +142,7 @@ entry.load()(['--help'])
 
 
 def test_prebuilt_bundle_installs_and_resolves_offline(built_bundle, cli_env, tmp_path):
-    dist = built_bundle / "dist"
+    dist = built_bundle
     [wheel] = dist.glob("*.whl")
     [bundle] = dist.glob("*.zip")
     version = wheel.name.split("-")[1]
