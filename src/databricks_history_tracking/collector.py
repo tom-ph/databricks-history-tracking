@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
@@ -302,12 +302,14 @@ def run_collector(
     write_batch_size: int = 10_000,
     compute_type: str = "serverless",
     tracking_tag_name: str = DEFAULT_TRACKING_TAG,
+    exclude_catalogs: Sequence[str] = (),
     job_context: JobContext | None = None,
     information_schema: tuple[str, str] = ("system", "information_schema"),
 ) -> CollectorResult:
     """Discover, read and checkpoint one run. Pass WorkspaceClient().tables as tables.
 
     Set history_batch_size to one to use only standalone DESCRIBE HISTORY.
+    Excluded source catalogs keep their saved commits and checkpoints.
     The write limit bounds each MERGE across all tables, including first loads.
     """
     if min(parallelism, history_batch_size, write_batch_size) < 1:
@@ -330,6 +332,7 @@ def run_collector(
             run_id=run_id,
             detected_at=datetime.now(timezone.utc),
             tracking_tag_name=tracking_tag_name,
+            exclude_catalogs=exclude_catalogs,
             information_schema=information_schema,
         )
         failures = dict(selection.failures)

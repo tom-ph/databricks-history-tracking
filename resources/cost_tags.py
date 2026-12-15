@@ -1,4 +1,4 @@
-"""Use one deployment configuration for the job and its collector_runs snapshot."""
+"""Configure job tags, the usage policy and complex wheel arguments at deployment."""
 
 import json
 from dataclasses import replace
@@ -18,6 +18,12 @@ def configure_collector(bundle: Bundle, job: Job) -> Job:
     if len(tags) > 25:
         raise ValueError("Databricks jobs support at most 25 tags")
 
+    excluded = bundle.variables["exclude_catalogs"]
+    if not isinstance(excluded, list) or not all(
+        isinstance(name, str) and name.strip() for name in excluded
+    ):
+        raise ValueError("exclude_catalogs must be a list of non-empty catalog names")
+
     policy = bundle.variables["usage_policy_id"].strip()
     required = str(bundle.variables["require_usage_policy"]).lower()
     if required not in {"true", "false"}:
@@ -29,6 +35,8 @@ def configure_collector(bundle: Bundle, job: Job) -> Job:
     [task] = job.tasks
     wheel = task.python_wheel_task
     parameters = [*wheel.parameters, f"--job-tags={json.dumps(tags, sort_keys=True)}"]
+    if excluded:
+        parameters.append(f"--exclude-catalogs={json.dumps(excluded)}")
     if policy:
         parameters.append(f"--usage-policy-id={policy}")
     task = replace(task, python_wheel_task=replace(wheel, parameters=parameters))

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
@@ -71,12 +71,28 @@ def resolve_tags(tags: Mapping[str, str | None]) -> tuple[Mode, dict[str, str | 
     return mode, invalid
 
 
+def validate_exclude_catalogs(names: Sequence[str]) -> None:
+    if not isinstance(names, (list, tuple)) or not all(
+        isinstance(name, str) and name.strip() for name in names
+    ):
+        raise ValueError("exclude_catalogs must be a list of non-empty catalog names")
+
+
 def _tagged_tables(
-    spark: SparkSession, information_schema: tuple[str, str], tracking_tag_name: str
+    spark: SparkSession,
+    information_schema: tuple[str, str],
+    tracking_tag_name: str,
+    exclude_catalogs: Sequence[str],
 ) -> Iterator[tuple[TableName, dict[str, str | None]]]:
     """Read all three assignments in one query, including tags without a value."""
     catalog, schema = information_schema
     tag = string_literal(tracking_tag_name)
+    catalog_filter = ""
+    if exclude_catalogs:
+        # Unity Catalog stores catalog names in lowercase. Keep the column unmodified.
+        names = sorted({name.strip().lower() for name in exclude_catalogs})
+        literals = ", ".join(string_literal(name) for name in names)
+        catalog_filter = f"AND t.table_catalog NOT IN ({literals})"
 
     def relation(name: str) -> str:
         return TableName(catalog, schema, name).quoted
@@ -97,6 +113,7 @@ def _tagged_tables(
           ON tt.catalog_name = t.table_catalog AND tt.schema_name = t.table_schema
          AND tt.table_name = t.table_name AND tt.tag_name = {tag}
         WHERE t.data_source_format = 'DELTA'
+          {catalog_filter}
           AND (ct.tag_name IS NOT NULL OR st.tag_name IS NOT NULL OR tt.tag_name IS NOT NULL)
     """
     for row in spark.sql(statement).toLocalIterator():
@@ -163,19 +180,24 @@ def discover_targets(
     run_id: str,
     detected_at: datetime,
     tracking_tag_name: str = DEFAULT_TRACKING_TAG,
+    exclude_catalogs: Sequence[str] = (),
     information_schema: tuple[str, str] = ("system", "information_schema"),
 ) -> Discovery:
     """Resolve tracking before reading history. Pass WorkspaceClient().tables as tables.
 
+    Excluded catalogs produce no targets, events or ID lookups, even for explicit tags.
     Only enabled tables need an SDK lookup. A table with an unresolved ID is
     returned in failures so the caller can report it without inventing a key.
     """
     if not tracking_tag_name.strip():
         raise ValueError("tracking_tag_name must not be blank")
+    validate_exclude_catalogs(exclude_catalogs)
     excluded = {_table_key(destination.table(spec)) for spec in ALL_TABLES}
     enabled = {}
     invalid = {}
-    for table, tags in _tagged_tables(spark, information_schema, tracking_tag_name):
+    for table, tags in _tagged_tables(
+        spark, information_schema, tracking_tag_name, exclude_catalogs
+    ):
         if _table_key(table) in excluded:
             continue
         mode, errors = resolve_tags(tags)

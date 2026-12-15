@@ -30,7 +30,7 @@ def test_wheel_passes_job_context_and_returns_success_for_partial_run(monkeypatc
     monkeypatch.setitem(sys.modules, "databricks.sdk", SimpleNamespace(WorkspaceClient=client))
     collect = Mock(return_value=SimpleNamespace(run_id="uuid", metrics=Mock(tables_failed=1)))
     monkeypatch.setattr(main, "run_collector", collect)
-    monkeypatch.setattr(sys, "argv", ["collect", *ARGS])
+    monkeypatch.setattr(sys, "argv", ["collect", *ARGS, '--exclude-catalogs=["dev", "lab"]'])
 
     assert main.main() is None
     collect.assert_called_once_with(
@@ -41,6 +41,7 @@ def test_wheel_passes_job_context_and_returns_success_for_partial_run(monkeypatc
         history_batch_size=4,
         write_batch_size=500,
         tracking_tag_name="track_changes",
+        exclude_catalogs=["dev", "lab"],
         job_context=JobContext("12", "34", "56", {"Team": "Data Platform"}, "company"),
     )
     assert "run_id=uuid job_run_id=56" in capsys.readouterr().out
@@ -48,9 +49,17 @@ def test_wheel_passes_job_context_and_returns_success_for_partial_run(monkeypatc
 
 @pytest.mark.parametrize(
     "invalid",
-    ["--job-id={{job.id}}", "--workspace-id=", "--job-tags=[]", '--job-tags={"tag":42}'],
+    [
+        "--job-id={{job.id}}",
+        "--workspace-id=",
+        "--job-tags=[]",
+        '--job-tags={"tag":42}',
+        '--exclude-catalogs="prod"',
+        '--exclude-catalogs=["dev",null]',
+        "--exclude-catalogs=dev,prod",
+    ],
 )
-def test_unresolved_ids_or_invalid_tags_stop_before_starting_spark(invalid):
+def test_invalid_arguments_stop_before_starting_spark(invalid):
     with pytest.raises(SystemExit) as exc:
         main.main([*ARGS, invalid])
     assert exc.value.code == 2

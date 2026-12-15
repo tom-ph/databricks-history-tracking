@@ -42,6 +42,10 @@ variables:
     description: Existing destination schema.
   tracking_tag_name:
     default: history_tracking
+  exclude_catalogs:
+    description: Source catalogs to skip regardless of tracking tags.
+    type: complex
+    default: []
   parallelism:
     default: 16
   history_batch_size:

@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
-from urllib.parse import urlparse
 
 import pytest
 
@@ -16,6 +14,7 @@ from databricks_history_tracking.core.incremental import Status, VersionRange, r
 from databricks_history_tracking.core.schema import TABLE_COMMITS
 from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import Destination, ensure_tables, write
+from tests.spark.delta_log import expire_through_version_two
 
 pytest.importorskip("pyspark")
 pytestmark = pytest.mark.spark
@@ -103,17 +102,6 @@ def checkpointed_source(spark, source):
     spark.sql(f"ALTER TABLE {source.quoted} SET TBLPROPERTIES ('delta.checkpointInterval' = '2')")
     insert(spark, source, 5)  # Versions 2 to 6, with checkpoints at 2, 4 and 6.
     return source
-
-
-def expire_through_version_two(spark, source):
-    log = os.path.join(location(spark, source), "_delta_log")
-    assert any(f.startswith(f"{6:020d}.checkpoint") for f in os.listdir(log))
-
-    # What log cleanup does: delete the commits older than a checkpoint.
-    for name in os.listdir(log):
-        version = name.split(".")[0]
-        if version.isdigit() and int(version) <= 2 and name.endswith((".json", ".crc")):
-            os.remove(os.path.join(log, name))
 
 
 def test_expired_log_is_a_gap(spark, checkpointed_source):
@@ -210,8 +198,3 @@ def test_commits_are_written_once(spark, source, new_schema):
         source.schema,
         source.table,
     )
-
-
-def location(spark, table):
-    detail = spark.sql(f"DESCRIBE DETAIL {table.quoted}").first()
-    return urlparse(detail["location"]).path

@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from databricks_history_tracking.collector import run_collector
 from databricks_history_tracking.core.runs import JobContext
 from databricks_history_tracking.core.store import Destination
+from databricks_history_tracking.unity_catalog.targets import validate_exclude_catalogs
 
 
 def _job_tags(value: str) -> dict[str, str]:
@@ -23,6 +24,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--destination-catalog", required=True)
     parser.add_argument("--destination-schema", required=True)
     parser.add_argument("--tracking-tag-name", required=True)
+    parser.add_argument("--exclude-catalogs", type=json.loads, default=[])
     parser.add_argument("--parallelism", required=True, type=int)
     parser.add_argument("--history-batch-size", required=True, type=int)
     parser.add_argument("--write-batch-size", required=True, type=int)
@@ -32,6 +34,10 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--usage-policy-id")
     parser.add_argument("--job-tags", required=True, type=_job_tags)
     args = parser.parse_args(argv)
+    try:
+        validate_exclude_catalogs(args.exclude_catalogs)
+    except ValueError as exc:
+        parser.error(str(exc))
     for field in ("workspace_id", "job_id", "job_run_id"):
         if not getattr(args, field).isdecimal():
             parser.error(f"expected a resolved Databricks ID for {field}")
@@ -53,6 +59,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         history_batch_size=args.history_batch_size,
         write_batch_size=args.write_batch_size,
         tracking_tag_name=args.tracking_tag_name,
+        exclude_catalogs=args.exclude_catalogs,
         job_context=JobContext(
             workspace_id=args.workspace_id,
             job_id=args.job_id,

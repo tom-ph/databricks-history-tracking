@@ -14,6 +14,8 @@ from databricks_history_tracking.core.schema import (
 )
 from databricks_history_tracking.core.sql import TableName
 from databricks_history_tracking.core.store import Destination
+from tests.spark.delta_log import expire_through_version_two
+from tests.workspace.check import check_recovery
 
 pytest.importorskip("pyspark")
 pytestmark = pytest.mark.spark
@@ -39,7 +41,7 @@ def local_collector(spark, new_schema):
         [(catalog, source, "history_tracking", "full")],
     )
 
-    def run(ids, *, tags=None, write_batch_size=10_000):
+    def run(ids, *, tags=None, write_batch_size=10_000, history_batch_size=16, exclude_catalogs=()):
         set_metadata(
             "tables",
             "table_catalog table_schema table_name data_source_format",
@@ -62,6 +64,8 @@ def local_collector(spark, new_schema):
             destination,
             tables=tables,
             parallelism=2,
+            history_batch_size=history_batch_size,
+            exclude_catalogs=exclude_catalogs,
             write_batch_size=write_batch_size,
             information_schema=(catalog, metadata),
             compute_type="local",
@@ -71,6 +75,61 @@ def local_collector(spark, new_schema):
         return spark.table(destination.table(spec).quoted).collect()
 
     return source, run, rows
+
+
+def test_excluding_a_catalog_preserves_checkpoints_until_collection_resumes(spark, local_collector):
+    source, run, rows = local_collector
+    spark.sql(f"CREATE TABLE {source}.orders (id INT) USING DELTA")
+    ids = {"orders": "orders-id"}
+    first = run(ids)
+    [checkpoint] = rows(COLLECTOR_STATE)
+    spark.sql(f"INSERT INTO {source}.orders VALUES (1)")
+
+    skipped = run(ids, tags={"orders": "full"}, exclude_catalogs=["SPARK_CATALOG"])
+    assert not skipped.failures
+    assert skipped.metrics.tables_checked == skipped.metrics.history_reads == 0
+    assert rows(COLLECTOR_STATE) == [checkpoint]
+    assert [(r.version, r.run_id) for r in rows(TABLE_COMMITS)] == [(0, first.run_id)]
+    assert not rows(COLLECTOR_EVENTS)
+
+    resumed = run(ids, exclude_catalogs=[])
+    assert resumed.metrics.commits_collected == 1
+    assert sorted((r.version, r.run_id) for r in rows(TABLE_COMMITS)) == [
+        (0, first.run_id),
+        (1, resumed.run_id),
+    ]
+    assert [r.last_version for r in rows(COLLECTOR_STATE)] == [1]
+
+
+def test_log_expiry_concurrent_write_and_recovery(spark, local_collector):
+    source, run, rows = local_collector
+    orders = TableName("spark_catalog", source, "orders")
+    customers = TableName("spark_catalog", source, "customers")
+    for table in (orders, customers):
+        spark.sql(f"CREATE TABLE {table.quoted} (id INT) USING DELTA")
+    ids = {"orders": "orders-id", "customers": "customers-id"}
+    assert not run(ids).failures
+    spark.sql(
+        f"ALTER TABLE {customers.quoted} SET TBLPROPERTIES ('delta.checkpointInterval' = '2')"
+    )
+    for _ in range(5):
+        spark.sql(f"INSERT INTO {customers.quoted} VALUES (1)")
+    expire_through_version_two(spark, customers)
+
+    summary = check_recovery(
+        spark,
+        orders,
+        customers,
+        lambda: run(ids, history_batch_size=1),
+        rows,
+        simulate_expiry=False,
+    )
+    assert summary == {
+        "gap": [1, 2],
+        "interleaved_commits": 6,
+        "failed_read": "PARTIAL",
+        "recovered_commits": 2,
+    }
 
 
 def test_collect_then_recover_and_resume(spark, local_collector):

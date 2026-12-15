@@ -101,6 +101,26 @@ def test_custom_key_replaces_default_at_all_three_levels(spark, information_sche
     assert not result.failures
 
 
+def test_catalog_exclusions_override_tags_and_skip_events_and_lookups(spark, information_schema):
+    tables = Mock()
+    tables.list.return_value = [SimpleNamespace(name="only_table_tag", table_id="id")]
+    result = discover_targets(
+        spark,
+        Destination("governance", "history"),
+        tables=tables,
+        information_schema=information_schema,
+        run_id="r1",
+        detected_at=NOW,
+        exclude_catalogs=[" MAIN ", "main", "invalid", "oth", "team's test"],
+    )
+    assert result.targets == (
+        Target("id", TableName("other", "sales", "only_table_tag"), Mode.FULL),
+    )
+    assert not result.events
+    assert not result.failures
+    assert [call.kwargs["catalog_name"] for call in tables.list.call_args_list] == ["other"]
+
+
 def test_discovery_joins_by_full_name_and_excludes_only_own_tables(spark, information_schema):
     names = {
         ("main", "history"): ["customer_data", *(spec.name for spec in ALL_TABLES)],

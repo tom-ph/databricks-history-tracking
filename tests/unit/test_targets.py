@@ -41,9 +41,7 @@ def test_reports_invalid_tags_even_when_overridden():
 
 
 def discover(monkeypatch, rows, tables, run_id="r1", **kwargs):
-    monkeypatch.setattr(
-        targets, "_tagged_tables", lambda spark, information_schema, tag: iter(rows)
-    )
+    monkeypatch.setattr(targets, "_tagged_tables", lambda *args: iter(rows))
     return targets.discover_targets(
         None,
         Destination("main", "history"),
@@ -146,3 +144,9 @@ def test_repeated_parent_tags_produce_one_event_even_without_targets(monkeypatch
 def test_blank_tracking_key_is_rejected(monkeypatch):
     with pytest.raises(ValueError, match="tracking_tag_name"):
         discover(monkeypatch, [], Mock(), tracking_tag_name="  ")
+
+
+@pytest.mark.parametrize("excluded", ["prod", None, {}, ["dev", "  "], [1]])
+def test_invalid_catalog_exclusions_are_rejected(monkeypatch, excluded):
+    with pytest.raises(ValueError, match="exclude_catalogs"):
+        discover(monkeypatch, [], Mock(), exclude_catalogs=excluded)

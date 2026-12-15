@@ -77,6 +77,7 @@ def test_daily_serverless_job_and_wheel(validate, tmp_path):
     assert (args.workspace_id, args.job_id, args.job_run_id) == ("1", "2", "3")
     assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (16, 16, 10000)
     assert args.tracking_tag_name == "history_tracking"
+    assert args.exclude_catalogs == []
     assert "usage_policy_id" not in job and args.usage_policy_id is None
     assert (
         job["tags"]
@@ -134,6 +135,7 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
         job_tags=tags,
         usage_policy_id="example-policy",
         tracking_tag_name="custom_tracking",
+        exclude_catalogs=["dev", "team's test"],
         parallelism="4",
         history_batch_size="1",
         write_batch_size="500",
@@ -147,12 +149,14 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
     assert args.job_tags == job["tags"] == tags
     assert args.usage_policy_id == job["usage_policy_id"] == "example-policy"
     assert args.tracking_tag_name == "custom_tracking"
+    assert args.exclude_catalogs == ["dev", "team's test"]
     assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (4, 1, 500)
 
 
 def test_allow_no_tags_or_policy_when_explicitly_configured(validate):
-    job = validate("prod", job_tags={}, require_usage_policy="false")
+    job = validate("prod", job_tags={}, require_usage_policy="false", exclude_catalogs=[])
     assert task_args(job).job_tags == {}
+    assert task_args(job).exclude_catalogs == []
     assert not job.get("tags")
     assert "usage_policy_id" not in job
 
@@ -163,6 +167,11 @@ def test_prod_requires_explicit_policy_by_default(validate):
 
 def test_reject_too_many_job_tags_before_deployment(validate):
     validate(job_tags={f"key_{i}": "value" for i in range(26)}, error="at most 25 tags")
+
+
+@pytest.mark.parametrize("excluded", [{"dev": True}, ["prod", "   "]])
+def test_reject_invalid_catalog_exclusions_before_deployment(validate, excluded):
+    validate(exclude_catalogs=excluded, error="exclude_catalogs")
 
 
 def test_uninstall_commands_forward_target_and_mode(validate, cli_env, tmp_path):
