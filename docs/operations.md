@@ -22,6 +22,8 @@ LIMIT 10;
 
 A run that stops before it can write its row appears only in the Databricks job history.
 
+To receive an email when the job fails, set [`notification_emails`](configuration.md#notification_emails). `PARTIAL` runs do not send one.
+
 ## Failed tables
 
 ```sql

@@ -10,6 +10,8 @@ resources:
         quartz_cron_expression: ${var.quartz_cron_expression}
         timezone_id: ${var.timezone_id}
         pause_status: ${var.pause_status}
+      email_notifications:
+        on_failure: ${var.notification_emails}
       # cost_tags.py sets job tags, the optional usage policy and complex task arguments.
       tasks:
         - task_key: collect

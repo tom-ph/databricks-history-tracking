@@ -5,5 +5,6 @@
   "tracking_tag_name": "history_tracking",
   "exclude_catalogs": [],
   "usage_policy_id": "",
+  "notification_emails": [],
   "pause_status": "PAUSED"
 }

@@ -83,6 +83,7 @@ def test_daily_serverless_job_and_wheel(validate, built_bundle):
     job = validate()
     assert job["max_concurrent_runs"] == 1
     assert job["performance_target"] == "STANDARD"
+    assert "email_notifications" not in job
     assert job["run_as"] == {"service_principal_name": PRINCIPAL}
     assert job["schedule"] == {
         "quartz_cron_expression": "0 0 1 * * ?",
@@ -220,6 +221,7 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
         usage_policy_id="example-policy",
         tracking_tag_name="custom_tracking",
         exclude_catalogs=["dev", "team's test"],
+        notification_emails=["data-platform@example.com", "oncall@example.com"],
         serverless_performance_mode="PERFORMANCE_OPTIMIZED",
         parallelism="4",
         history_batch_size="1",
@@ -235,6 +237,9 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
     assert args.usage_policy_id == job["usage_policy_id"] == "example-policy"
     assert args.tracking_tag_name == "custom_tracking"
     assert job["performance_target"] == "PERFORMANCE_OPTIMIZED"
+    assert job["email_notifications"] == {
+        "on_failure": ["data-platform@example.com", "oncall@example.com"]
+    }
     assert args.exclude_catalogs == ["dev", "team's test"]
     assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (4, 1, 500)
 
