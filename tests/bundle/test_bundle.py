@@ -96,6 +96,7 @@ def test_daily_serverless_job_and_wheel(validate, built_bundle):
     assert (args.parallelism, args.history_batch_size, args.write_batch_size) == (16, 16, 10000)
     assert args.tracking_tag_name == "history_tracking"
     assert args.exclude_catalogs == []
+    assert args.fail_on_partial is True
     assert "usage_policy_id" not in job and args.usage_policy_id is None
     assert (
         job["tags"]
@@ -202,7 +203,9 @@ def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
         assert not config.get("artifacts")
         job = config["resources"]["jobs"]["collector"]
         assert job["schedule"]["pause_status"] == "PAUSED"
-        assert task_args(job).destination_catalog == "governance"
+        args = task_args(job)
+        assert args.destination_catalog == "governance"
+        assert args.fail_on_partial is True
         [environment] = job["environments"]
         [dependency] = environment["spec"]["dependencies"]
         assert tmp_path / dependency == included
@@ -221,6 +224,7 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
         usage_policy_id="example-policy",
         tracking_tag_name="custom_tracking",
         exclude_catalogs=["dev", "team's test"],
+        fail_on_partial="false",
         notification_emails=["data-platform@example.com", "oncall@example.com"],
         serverless_performance_mode="PERFORMANCE_OPTIMIZED",
         parallelism="4",
@@ -236,6 +240,7 @@ def test_hourly_job_replaces_all_tag_keys_and_snapshots_policy(validate):
     assert args.job_tags == job["tags"] == tags
     assert args.usage_policy_id == job["usage_policy_id"] == "example-policy"
     assert args.tracking_tag_name == "custom_tracking"
+    assert args.fail_on_partial is False
     assert job["performance_target"] == "PERFORMANCE_OPTIMIZED"
     assert job["email_notifications"] == {
         "on_failure": ["data-platform@example.com", "oncall@example.com"]
@@ -254,6 +259,10 @@ def test_allow_no_tags_or_policy_when_explicitly_configured(validate):
 
 def test_prod_requires_explicit_policy_by_default(validate):
     validate("prod", error="usage_policy_id is required")
+
+
+def test_reject_invalid_fail_on_partial_before_deployment(validate):
+    validate(fail_on_partial="no", error="fail_on_partial must be true or false")
 
 
 def test_reject_unknown_performance_mode_before_deployment(validate):

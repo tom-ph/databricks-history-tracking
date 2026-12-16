@@ -55,7 +55,7 @@ ALTER SCHEMA main.sales SET TAGS ('history_tracking' = 'full');
 
 - Commits that expired before the first run cannot be recovered.
 - The saved history can contain user names and values used in query filters. Restrict access to the destination schema.
-- The job can succeed even if some tables could not be read. [Check the run results](docs/operations.md#check-a-run).
+- By default, if any selected table fails, the job saves the results for the other tables and then fails. [Check the run results](docs/operations.md#check-a-run).
 
 ## Roadmap
 

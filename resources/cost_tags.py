@@ -7,6 +7,13 @@ from databricks.bundles.core import Bundle, job_mutator
 from databricks.bundles.jobs import Job
 
 
+def _boolean(bundle: Bundle, name: str) -> bool:
+    value = str(bundle.variables[name]).lower()
+    if value not in {"true", "false"}:
+        raise ValueError(f"{name} must be true or false")
+    return value == "true"
+
+
 @job_mutator
 def configure_collector(bundle: Bundle, job: Job) -> Job:
     tags = bundle.variables["job_tags"]
@@ -25,10 +32,7 @@ def configure_collector(bundle: Bundle, job: Job) -> Job:
         raise ValueError("exclude_catalogs must be a list of non-empty catalog names")
 
     policy = bundle.variables["usage_policy_id"].strip()
-    required = str(bundle.variables["require_usage_policy"]).lower()
-    if required not in {"true", "false"}:
-        raise ValueError("require_usage_policy must be true or false")
-    if required == "true" and not policy:
+    if _boolean(bundle, "require_usage_policy") and not policy:
         raise ValueError(f"An explicit usage_policy_id is required for {bundle.target}")
 
     # Pass a snapshot without granting the run-as principal access to the Jobs API.
@@ -37,6 +41,8 @@ def configure_collector(bundle: Bundle, job: Job) -> Job:
     parameters = [*wheel.parameters, f"--job-tags={json.dumps(tags, sort_keys=True)}"]
     if excluded:
         parameters.append(f"--exclude-catalogs={json.dumps(excluded)}")
+    if not _boolean(bundle, "fail_on_partial"):
+        parameters.append("--no-fail-on-partial")
     if policy:
         parameters.append(f"--usage-policy-id={policy}")
     task = replace(task, python_wheel_task=replace(wheel, parameters=parameters))

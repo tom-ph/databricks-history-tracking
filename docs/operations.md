@@ -14,15 +14,15 @@ LIMIT 10;
 | Status | Meaning | Databricks job |
 |---|---|---|
 | `SUCCESS` | Every selected table was read | Succeeds |
-| `PARTIAL` | At least one table failed. The others were collected | Succeeds |
+| `PARTIAL` | At least one table failed. The collector saved the other results | Fails by default. Succeeds with [`fail_on_partial`](configuration.md#fail_on_partial) set to `false` |
 | `FAILED` | The run stopped with an error | Fails |
 | `RUNNING` | The run is active, or its process was killed | |
 
-**A successful job does not prove that every table is covered.** `PARTIAL` runs succeed, and so do runs that select no tables. Check `tables_checked` for unexpected drops, for example after a change of permissions or tags.
+**A successful job does not prove that every table is covered.** An empty selection or a gap in an otherwise successful read does not fail the job. Check `gaps_detected` and look for unexpected drops in `tables_checked`, for example after a change of permissions or tags.
 
 A run that stops before it can write its row appears only in the Databricks job history.
 
-To receive an email when the job fails, set [`notification_emails`](configuration.md#notification_emails). `PARTIAL` runs do not send one.
+To receive an email when the job fails, set [`notification_emails`](configuration.md#notification_emails). If Databricks retries the task, each attempt gets its own `run_id`. [Job notifications](https://docs.databricks.com/aws/en/jobs/notifications) reflect the final outcome.
 
 ## Failed tables
 

@@ -46,6 +46,9 @@ variables:
     description: Source catalogs to skip regardless of tracking tags.
     type: complex
     default: []
+  fail_on_partial:
+    description: Fail the job after saving results if any selected table failed.
+    default: "true"
   notification_emails:
     description: Addresses to email when a job run fails. Leave empty for no emails.
     type: complex
