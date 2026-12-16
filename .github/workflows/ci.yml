@@ -33,7 +33,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint"
       - name: Audit GitHub Actions workflows with zizmor
-        uses: zizmorcore/zizmor-action@bd12b495c90993a4301c73398142281a61499af3 # v0.9.0
+        uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
           annotations: true
@@ -58,7 +58,7 @@ jobs:
         run: uv run --no-sync pytest tests/unit
       - name: Check benchmark tooling
         run: uv run --no-sync python -m pytest scripts/benchmark/tests/unit
-      - uses: databricks/setup-cli@d76f84cea9893ce68311a1f33fb0c95af6c963b7 # v1.17.0
+      - uses: databricks/setup-cli@1bca69a5e7bb003a1e8185ee32366bf05d3acbad # v1.30.0
         with:
           version: "1.17.0"
       - name: Build the deployment ZIP and validate both bundles offline
