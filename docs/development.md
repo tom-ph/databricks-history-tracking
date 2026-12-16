@@ -28,10 +28,12 @@ uv run pytest tests/unit
 None of them needs a Databricks workspace. The bundle tests use a local HTTP server in its place. [CI](../.github/workflows/ci.yml) runs all of them on every push and pull request.
 
 CI also checks GitHub Actions workflows with [actionlint](https://github.com/rhysd/actionlint)
-and audits the workflows and [Dependabot configuration](../.github/dependabot.yml) with
-[zizmor](https://docs.zizmor.sh/). With both tools installed, run `actionlint` and
+and [zizmor](https://docs.zizmor.sh/). With both tools installed, run `actionlint` and
 `zizmor --offline --strict-collection .` from the repository root. CI also runs the
 audits that need the GitHub API.
+
+Dependabot opens pull requests only for security fixes. We update dependencies
+manually when we need a bug fix, a feature or a compatibility change.
 
 ## Deploy from source
 
