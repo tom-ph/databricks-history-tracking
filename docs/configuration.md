@@ -49,6 +49,7 @@ Set `exclude_catalogs`, `notification_emails` and `job_tags` in the file. They a
 | [`quartz_cron_expression`](#quartz_cron_expression) | `0 0 1 * * ?` | When the job runs |
 | [`timezone_id`](#timezone_id) | `Europe/Berlin` | Time zone of the schedule |
 | [`pause_status`](#pause_status) | `UNPAUSED` | Whether the schedule is active |
+| [`fail_on_partial`](#fail_on_partial) | `true` | Whether the job fails when any selected table fails |
 | [`notification_emails`](#notification_emails) | `[]` | Who gets an email when a run fails |
 | [`serverless_performance_mode`](#serverless_performance_mode) | `STANDARD` | Lower cost or faster runs |
 | [`parallelism`](#parallelism) | `16` | Concurrent history requests |
@@ -122,6 +123,16 @@ Time zone of the schedule, as a Java time zone ID such as `UTC` or `America/New_
 
 The example file in the deployment ZIP sets `PAUSED`, so you can check a manual run first.
 
+### `fail_on_partial`
+
+By default (`true`), the job fails if the collector reports one or more failed tables.
+The collector first saves the results for the other tables and records `PARTIAL` in
+`collector_runs`. Failed tables keep their previous checkpoints.
+
+Set `"fail_on_partial": "false"` if you [monitor failed tables separately](operations.md#failed-tables).
+The job then succeeds on `PARTIAL`, even if every selected table failed. Errors that stop
+the whole run still fail the job.
+
 ### `notification_emails`
 
 List of addresses that Databricks emails when a job run fails. The default is an empty list, which sends nothing.
@@ -130,7 +141,7 @@ List of addresses that Databricks emails when a job run fails. The default is an
 {"notification_emails": ["data-platform@example.com"]}
 ```
 
-- A `PARTIAL` run does not send an email, because the job succeeds even if some tables failed. [Check those separately](operations.md#failed-tables).
+- A `PARTIAL` run triggers a failure email only if [`fail_on_partial`](#fail_on_partial) is `true` and the job still fails after any retries.
 - The bundle does not check the addresses. Make sure they are correct, because a wrong one means no email.
 - Set recipients here and not in the Databricks UI. The next deployment replaces changes made in the UI.
 
@@ -237,6 +248,7 @@ These settings are part of the [job definition](../resources/collector.job.yml) 
   "quartz_cron_expression": "0 0 1 * * ?",
   "timezone_id": "Europe/Rome",
   "pause_status": "UNPAUSED",
+  "fail_on_partial": "true",
   "notification_emails": ["data-platform@example.com"],
   "serverless_performance_mode": "STANDARD",
   "parallelism": 16,

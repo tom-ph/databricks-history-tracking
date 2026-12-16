@@ -25,6 +25,7 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
     parser.add_argument("--destination-schema", required=True)
     parser.add_argument("--tracking-tag-name", required=True)
     parser.add_argument("--exclude-catalogs", type=json.loads, default=[])
+    parser.add_argument("--fail-on-partial", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--parallelism", required=True, type=int)
     parser.add_argument("--history-batch-size", required=True, type=int)
     parser.add_argument("--write-batch-size", required=True, type=int)
@@ -69,3 +70,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     print(f"run_id={result.run_id} job_run_id={args.job_run_id} {result.metrics}")
+    # Fail the task only after the collector has persisted PARTIAL and the checkpoints.
+    if args.fail_on_partial and result.metrics.tables_failed:
+        raise RuntimeError(
+            f"Collector run {result.run_id} finished with status PARTIAL. "
+            f"{result.metrics.tables_failed} of {result.metrics.tables_checked} tables failed. "
+            "Check collector_state and the job log."
+        )

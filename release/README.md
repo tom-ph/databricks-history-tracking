@@ -97,8 +97,10 @@ databricks bundle run -t <target> collector
 
 With a named CLI profile, add `--profile <name>` to each command.
 
-Check the latest run. The job can succeed even if some tables failed (`PARTIAL`) or no
-table was selected.
+Check the latest run. If any selected table fails, the collector saves the results
+for the other tables and records `PARTIAL`. By default, the job then fails. Set
+`"fail_on_partial": "false"` to let the job succeed on `PARTIAL` if you monitor table
+failures separately. A run that selects no tables still succeeds.
 
 ```sql
 SELECT status, collector_version, tables_checked, tables_failed, commits_collected
@@ -106,8 +108,9 @@ FROM governance.history.collector_runs
 ORDER BY started_at DESC LIMIT 1;
 ```
 
-If the number of tables is what you expect, set `pause_status` to `UNPAUSED` and deploy
-again. The job then runs every day at 01:00 Europe/Berlin, unless you change the schedule.
+If the status is `SUCCESS` and the table count is what you expect, set `pause_status`
+to `UNPAUSED` and deploy again. The job then runs every day at 01:00 Europe/Berlin,
+unless you change the schedule.
 
 ## Upgrade
 

@@ -33,7 +33,7 @@ The destination schema must exist. Use the same identity for Spark and the SDK, 
 | `write_batch_size` | `10_000` | [`write_batch_size`](configuration.md#write_batch_size) |
 | `compute_type` | `"serverless"` | Label saved in `collector_runs` |
 
-A table that cannot be read appears in `result.failures` and does not raise an exception. Errors that stop the whole run are raised.
+A table that cannot be read appears in `result.failures` and does not raise an exception. Errors that stop the whole run are raised. The [`fail_on_partial`](configuration.md#fail_on_partial) setting applies only to the bundled job.
 
 To list the selected tables without collecting them, see [preview the selection](selecting-tables.md#preview-the-selection).
 
