@@ -46,6 +46,10 @@ variables:
     description: Source catalogs to skip regardless of tracking tags.
     type: complex
     default: []
+  notification_emails:
+    description: Addresses to email when a job run fails. Leave empty for no emails.
+    type: complex
+    default: []
   serverless_performance_mode:
     description: STANDARD for lower cost or PERFORMANCE_OPTIMIZED for faster runs.
     default: STANDARD

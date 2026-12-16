@@ -63,7 +63,8 @@ collector itself comes from the wheel in `dist/`.
 Copy `variable-overrides.example.json` to
 `.databricks/bundle/<target>/variable-overrides.json`, creating the directories as needed.
 Set the application ID, the destination catalog and schema, and the usage policy for
-`prod`. The example leaves the schedule paused, so you can check a manual run first.
+`prod`. Add your address to `notification_emails` to receive an email when the job fails. The
+example leaves the schedule paused, so you can check a manual run first.
 
 Keep credentials out of this file. Keep a copy outside the extracted directory to reuse it
 with the next version.

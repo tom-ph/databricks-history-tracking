@@ -6,7 +6,7 @@ This page lists every parameter of the collector bundle. Only three are required
 - [Parameter summary](#parameter-summary)
 - [Identity and destination](#identity-and-destination)
 - [Table selection](#table-selection)
-- [Schedule](#schedule)
+- [Schedule and notifications](#schedule-and-notifications)
 - [Performance](#performance)
 - [Tags and billing](#tags-and-billing)
 - [Targets](#targets)
@@ -33,7 +33,7 @@ Changes take effect at the next `databricks bundle deploy`. If a parameter is se
 4. The value set by the target in [databricks.yml](../databricks.yml)
 5. The default
 
-`exclude_catalogs` and `job_tags` are a list and a map. Set them in the file. The flag and environment variable do not support them.
+Set `exclude_catalogs`, `notification_emails` and `job_tags` in the file. They are lists or maps, which the flag and environment variable do not support.
 
 > **Check the spelling of parameter names.** The CLI ignores unknown names in `variable-overrides.json` without a warning, even with `--strict`. To see the values in use, run `databricks bundle validate --strict -t <target> -o json` and look under `variables`.
 
@@ -49,6 +49,7 @@ Changes take effect at the next `databricks bundle deploy`. If a parameter is se
 | [`quartz_cron_expression`](#quartz_cron_expression) | `0 0 1 * * ?` | When the job runs |
 | [`timezone_id`](#timezone_id) | `Europe/Berlin` | Time zone of the schedule |
 | [`pause_status`](#pause_status) | `UNPAUSED` | Whether the schedule is active |
+| [`notification_emails`](#notification_emails) | `[]` | Who gets an email when a run fails |
 | [`serverless_performance_mode`](#serverless_performance_mode) | `STANDARD` | Lower cost or faster runs |
 | [`parallelism`](#parallelism) | `16` | Concurrent history requests |
 | [`history_batch_size`](#history_batch_size) | `16` | Tables per history request |
@@ -97,7 +98,7 @@ List of catalogs to skip, even when a schema or table in them is tagged `full`. 
 - New catalogs are included unless you list them.
 - Removing a catalog from the list resumes collection from its saved checkpoints.
 
-## Schedule
+## Schedule and notifications
 
 ### `quartz_cron_expression`
 
@@ -120,6 +121,18 @@ Time zone of the schedule, as a Java time zone ID such as `UTC` or `America/New_
 `UNPAUSED` activates the schedule as soon as you deploy. `PAUSED` keeps the job available for manual runs only. Use uppercase. Other values fail validation.
 
 The example file in the deployment ZIP sets `PAUSED`, so you can check a manual run first.
+
+### `notification_emails`
+
+List of addresses that Databricks emails when a job run fails. The default is an empty list, which sends nothing.
+
+```json
+{"notification_emails": ["data-platform@example.com"]}
+```
+
+- A `PARTIAL` run does not send an email, because the job succeeds even if some tables failed. [Check those separately](operations.md#failed-tables).
+- The bundle does not check the addresses. Make sure they are correct, because a wrong one means no email.
+- Set recipients here and not in the Databricks UI. The next deployment replaces changes made in the UI.
 
 ## Performance
 
@@ -224,6 +237,7 @@ These settings are part of the [job definition](../resources/collector.job.yml) 
   "quartz_cron_expression": "0 0 1 * * ?",
   "timezone_id": "Europe/Rome",
   "pause_status": "UNPAUSED",
+  "notification_emails": ["data-platform@example.com"],
   "serverless_performance_mode": "STANDARD",
   "parallelism": 16,
   "history_batch_size": 16,
