@@ -9,8 +9,9 @@
 
 ## Testing
 
-- Test observable outcomes, including edge cases, failures and recovery. Avoid coupling tests to implementation steps. Verify performance when it is a requirement.
-- Run focused tests after meaningful changes and broader checks before handoff. Avoid rerunning the full suite after every edit.
+- Review coverage for the change as a whole. Add or update tests in the existing suites to cover observable outcomes, edge cases, failures and recovery. Avoid coupling tests to implementation steps. Verify performance when it is a requirement.
+- Batch related edits. Run focused tests locally only to resolve a specific uncertainty or diagnose a failure. Skip routine test runs after individual edits and before handoff.
+- Leave full regression runs to the user and pull request CI unless the user explicitly requests a full local run.
 
 ## Changelog
 
