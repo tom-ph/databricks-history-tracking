@@ -2,9 +2,10 @@
 
 ## Supported versions
 
-During the pre-1.0 development phase, only the
+During the pre-1.0 development phase, security fixes ship only in new releases, without
+backports to earlier versions. Upgrade to the
 [latest release](https://github.com/tom-ph/databricks-history-tracking/releases)
-receives security fixes. Until the first release, fixes go to `main`.
+to receive them.
 
 ## Report a vulnerability
 
