@@ -1,1 +1,0 @@
-If a table cannot be read, the collector saves results for the other tables and records [`PARTIAL`](docs/operations.md#check-a-run). The job [fails by default](docs/configuration.md#fail_on_partial) and can send [email notifications](docs/configuration.md#notification_emails).

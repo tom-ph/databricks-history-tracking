@@ -1,1 +1,0 @@
-Collect `DESCRIBE HISTORY` results from multiple Delta tables in [`table_commits`](docs/data-model.md#table_commits). Query saved commits after they expire from the source logs and follow each table through renames.

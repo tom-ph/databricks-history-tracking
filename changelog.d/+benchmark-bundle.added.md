@@ -1,1 +1,0 @@
-Tune [parallelism and batch sizes](docs/configuration.md#performance) for your workload. Use the separate [benchmark bundle](scripts/benchmark/README.md) to compare runtime and DBU usage on up to 9,900 synthetic Delta tables.

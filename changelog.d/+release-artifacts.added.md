@@ -1,1 +1,0 @@
-Deploy a [scheduled serverless job](release/README.md) from the release ZIP or install the same wheel from [PyPI](https://pypi.org/project/databricks-history-tracking/) to use the [Python API](docs/python-api.md). Releases include SHA-256 checksums, a CycloneDX SBOM and [attestations](docs/development.md#release).

@@ -1,1 +1,0 @@
-Control collection with the [`history_tracking` tag](docs/selecting-tables.md) in Unity Catalog. Set `full` or `disabled` on catalogs, schemas or individual tables. The most specific valid tag wins unless the catalog is excluded.

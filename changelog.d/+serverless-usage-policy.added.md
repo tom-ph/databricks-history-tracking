@@ -1,1 +1,0 @@
-Track [DBU usage per job run](docs/costs.md#attribute-serverless-usage) by joining `collector_runs` with `system.billing.usage`. The `prod` target requires a [serverless usage policy](docs/configuration.md#usage_policy_id) by default.
