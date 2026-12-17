@@ -1,1 +1,1 @@
-A separate [benchmark bundle](scripts/benchmark/README.md) previews and compares history reads on 100, 1,000 or 9,900 synthetic tables. It retains worker metrics if validation stops and shows provisional DBUs until billing intervals cover all runs.
+Tune [parallelism and batch sizes](docs/configuration.md#performance) for your workload. Use the separate [benchmark bundle](scripts/benchmark/README.md) to compare runtime and DBU usage on up to 9,900 synthetic Delta tables.

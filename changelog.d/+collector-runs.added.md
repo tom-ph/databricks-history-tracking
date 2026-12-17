@@ -1,1 +1,1 @@
-`collector_runs` tracks each attempt from `RUNNING` to `SUCCESS`, `PARTIAL` or `FAILED`, with counters, errors and maximum collection lag. Workspace, job and run IDs, job tags and the usage policy ID support [cost attribution](docs/costs.md#attribute-serverless-usage).
+Monitor run status, table counts and collection lag in [`collector_runs`](docs/data-model.md#collector_runs). Check [`collector_events`](docs/operations.md#gaps-and-invalid-tags) for gaps in history, version regressions and invalid tags.
