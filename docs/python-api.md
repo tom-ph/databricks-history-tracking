@@ -2,7 +2,13 @@
 
 Use the Python API to run the collector from a notebook or another orchestrator. For a scheduled job, use the [bundle](../release/README.md).
 
-Install the wheel from [GitHub Releases](https://github.com/tom-ph/databricks-history-tracking/releases). It has no declared dependencies and expects a Spark session with Delta Lake and the Databricks SDK, as on Databricks compute. The [permissions](../release/README.md#prepare-the-workspace) are the same as for the job.
+Install a released version from [PyPI](https://pypi.org/project/databricks-history-tracking/) or use the same wheel from [GitHub Releases](https://github.com/tom-ph/databricks-history-tracking/releases). In a Databricks notebook, run this in a separate cell.
+
+```python
+%pip install databricks-history-tracking
+```
+
+The package has no declared dependencies and expects a Spark session with Delta Lake and the Databricks SDK, as on Databricks compute. The [permissions](../release/README.md#prepare-the-workspace) are the same as for the job.
 
 ## Run the collector
 

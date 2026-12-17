@@ -61,11 +61,15 @@ jobs:
       - uses: databricks/setup-cli@d76f84cea9893ce68311a1f33fb0c95af6c963b7 # v1.17.0
         with:
           version: "1.17.0"
-      - name: Build the deployment ZIP and validate both bundles offline
+      - name: Build and check the release files
         run: |
           uv run --no-sync python scripts/build_bundle.py
+          uv run --locked --isolated --only-group release twine check --strict \
+            dist/release/*.whl dist/release/*.tar.gz
+      - name: Validate the release files and both bundles offline
+        run: |
           DHT_BUNDLE_DIR=dist/release uv run --no-sync pytest tests/bundle
-      - name: Upload the tested deployment files
+      - name: Upload the tested release files
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -73,6 +77,8 @@ jobs:
           path: |
             dist/release/*-bundle.zip
             dist/release/*.whl
+            dist/release/*.tar.gz
+            dist/release/sbom.cdx.json
             dist/release/SHA256SUMS
           if-no-files-found: error
           compression-level: 0

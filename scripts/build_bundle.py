@@ -1,4 +1,4 @@
-"""Build the collector wheel once and package it for Databricks deployment."""
+"""Build the Python distributions, deployment ZIP, SBOM and release checksums."""
 
 import argparse
 import hashlib
@@ -11,22 +11,47 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build_bundle(output: Path) -> None:
-    requirements = subprocess.check_output(
-        ["uv", "export", "--locked", "--only-group", "deploy", "--no-header", "--no-annotate"],
+def _export(*args: str) -> str:
+    return subprocess.check_output(
+        ["uv", "export", "--locked", *args],
         cwd=ROOT,
-        text=True,
+        encoding="utf-8",
     )
+
+
+def _requirements(group: str) -> str:
+    return _export("--only-group", group, "--no-header", "--no-annotate")
+
+
+def build_bundle(output: Path) -> None:
     output.mkdir(parents=True, exist_ok=True)
     # Never pick up old wheels, local overrides or workspace state from the checkout.
     with TemporaryDirectory(dir=output) as temp:
         stage = Path(temp).resolve()
-        subprocess.run(["uv", "build", "--wheel", "--out-dir", stage], cwd=ROOT, check=True)
+        constraints = stage / "build-constraints.txt"
+        constraints.write_text(_requirements("build"), encoding="utf-8")
+        # uv builds the sdist first, then builds the wheel from that archive.
+        subprocess.run(
+            [
+                "uv",
+                "build",
+                "--build-constraints",
+                constraints,
+                "--require-build-hashes",
+                "--preview-features",
+                "build-dependency-hashes",
+                "--out-dir",
+                stage,
+            ],
+            cwd=ROOT,
+            check=True,
+        )
+        [sdist] = stage.glob("databricks_history_tracking-*.tar.gz")
         [wheel] = stage.glob("databricks_history_tracking-*.whl")
         version = wheel.name.split("-")[1]
         wheel_bytes = wheel.read_bytes()
         digest = hashlib.sha256(wheel_bytes).hexdigest()
-        requirements += f"./dist/{wheel.name} --hash=sha256:{digest}\n"
+        requirements = _requirements("deploy") + f"./dist/{wheel.name} --hash=sha256:{digest}\n"
 
         # Only the source bundle builds and dynamically versions the wheel.
         config = (ROOT / "databricks.yml").read_text(encoding="utf-8")
@@ -59,10 +84,24 @@ def build_bundle(output: Path) -> None:
                 # ZipInfo uses a fixed timestamp independent of the checkout.
                 archive.writestr(ZipInfo(name), data, compress_type=ZIP_DEFLATED)
 
+        sbom = stage / "sbom.cdx.json"
+        sbom.write_text(
+            _export(
+                "--no-default-groups",
+                "--group",
+                "deploy",
+                "--format",
+                "cyclonedx1.5",
+                "--preview-features",
+                "sbom-export",
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        assets = (wheel, sdist, bundle, sbom)
         checksums = stage / "SHA256SUMS"
-        bundle_digest = hashlib.sha256(bundle.read_bytes()).hexdigest()
         checksums.write_text(
-            f"{digest}  {wheel.name}\n{bundle_digest}  {bundle.name}\n",
+            "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in assets),
             encoding="ascii",
             newline="\n",
         )
@@ -70,7 +109,7 @@ def build_bundle(output: Path) -> None:
         # Create each file beside its destination so it inherits the output folder's ACL.
         pending = output / f".{stage.name}.tmp"
         try:
-            for path in (wheel, bundle, checksums):
+            for path in (*assets, checksums):
                 pending.write_bytes(path.read_bytes())
                 print(pending.replace(output / path.name))
         finally:

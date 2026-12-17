@@ -1,0 +1,1 @@
+Install the collector from [PyPI](https://pypi.org/project/databricks-history-tracking/) or use the same wheel in the deployment ZIP. Releases include a source distribution, SHA-256 checksums, a CycloneDX inventory of deployment dependencies and [attestations](docs/development.md#release).
