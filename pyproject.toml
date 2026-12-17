@@ -1,6 +1,6 @@
 [project]
 name = "databricks-history-tracking"
-version = "0.1.0"
+version = "0.2.0.dev0"
 description = "Collect and retain Delta table history in Databricks using Unity Catalog tags."
 readme = "README.md"
 license = "Apache-2.0"
