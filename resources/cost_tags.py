@@ -1,10 +1,10 @@
-"""Configure job tags, the usage policy and complex wheel arguments at deployment."""
+"""Validate job access and configure tags, the usage policy and wheel arguments."""
 
 import json
 from dataclasses import replace
 
 from databricks.bundles.core import Bundle, job_mutator
-from databricks.bundles.jobs import Job
+from databricks.bundles.jobs import Job, JobPermission
 
 
 def _boolean(bundle: Bundle, name: str) -> bool:
@@ -14,8 +14,37 @@ def _boolean(bundle: Bundle, name: str) -> bool:
     return value == "true"
 
 
+def _job_permissions(permissions: object) -> list[JobPermission]:
+    if not isinstance(permissions, list):
+        raise ValueError("job_permissions must be a list")
+
+    principals = {"group_name", "user_name", "service_principal_name"}
+    levels = ("CAN_VIEW", "CAN_MANAGE_RUN", "CAN_MANAGE")
+    seen = set()
+    for index, grant in enumerate(permissions):
+        field = f"job_permissions[{index}]"
+        if not isinstance(grant, dict) or grant.get("level") not in levels:
+            raise ValueError(f"{field}.level must be one of {', '.join(levels)}")
+        keys = grant.keys() - {"level"}
+        if len(keys) != 1 or not keys <= principals:
+            raise ValueError(
+                f"{field} must have exactly one of group_name, user_name or service_principal_name"
+            )
+        [kind] = keys
+        name = grant[kind]
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError(f"{field}.{kind} must be a non-empty string")
+        # The CLI combines duplicate grants at the highest level.
+        if (kind, name) in seen:
+            raise ValueError(f"{field} repeats a principal already listed in job_permissions")
+        seen.add((kind, name))
+    return [JobPermission.from_dict(grant) for grant in permissions]
+
+
 @job_mutator
 def configure_collector(bundle: Bundle, job: Job) -> Job:
+    permissions = _job_permissions(bundle.variables["job_permissions"])
+
     tags = bundle.variables["job_tags"]
     if not isinstance(tags, dict) or any(
         not isinstance(key, str) or not key.strip() or not isinstance(value, str)
@@ -46,4 +75,6 @@ def configure_collector(bundle: Bundle, job: Job) -> Job:
     if policy:
         parameters.append(f"--usage-policy-id={policy}")
     task = replace(task, python_wheel_task=replace(wheel, parameters=parameters))
-    return replace(job, tags=tags, usage_policy_id=policy or None, tasks=[task])
+    return replace(
+        job, permissions=permissions, tags=tags, usage_policy_id=policy or None, tasks=[task]
+    )

@@ -1,5 +1,6 @@
 {
   "service_principal_application_id": "<application-id>",
+  "job_permissions": [],
   "destination_catalog": "<catalog>",
   "destination_schema": "<schema>",
   "tracking_tag_name": "history_tracking",

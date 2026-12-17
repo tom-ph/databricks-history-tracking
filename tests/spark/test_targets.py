@@ -16,6 +16,8 @@ pytestmark = pytest.mark.spark
 
 NOW = datetime(2026, 12, 11, 12, tzinfo=timezone.utc)
 TAG = "history_tracking"
+PIPELINE_ID = "01234567_89ab_4cde_8fab_0123456789ab"
+MATERIALIZATION = f"__materialization_mat_{PIPELINE_ID}_daily_sales_1"
 
 
 @pytest.fixture
@@ -43,6 +45,13 @@ def information_schema(spark, new_schema):
             ("other", "sales", "orders", "DELTA"),
             ("other", "sales", "only_table_tag", "DELTA"),
             ("untagged", "sales", "orders", "DELTA"),
+            ("lakeflow", "internal", f"event_log_{PIPELINE_ID}", "DELTA"),
+            ("lakeflow", "internal", MATERIALIZATION, "DELTA"),
+            ("lakeflow", "sales", "event_log_orders", "DELTA"),
+            ("lakeflow", "sales", f"event_log_{PIPELINE_ID}_archive", "DELTA"),
+            ("lakeflow", "sales", "__materialization_custom", "DELTA"),
+            ("lakeflow", "sales", "__materialization_mat_sales_1", "DELTA"),
+            ("lakeflow", "sales", "event_log_missing", "DELTA"),
             ("invalid", "raw", "a", "DELTA"),
             ("invalid", "raw", "b", "DELTA"),
         ],
@@ -54,6 +63,7 @@ def information_schema(spark, new_schema):
             ("main", TAG, "full"),
             ("main", "unrelated", "disabled"),
             ("other", "team's key", "full"),
+            ("lakeflow", "track_sales", "full"),
             ("invalid", TAG, "on"),
         ],
     )
@@ -78,6 +88,7 @@ def information_schema(spark, new_schema):
             ("other", "sales", "only_table_tag", TAG, "full"),
             ("other", "sales", "orders", "team's key", "full"),
             ("untagged", "sales", "orders", "unrelated", "full"),
+            ("lakeflow", "internal", MATERIALIZATION, "track_sales", "full"),
             ("invalid", "raw", "a", TAG, None),
         ],
     )
@@ -99,6 +110,33 @@ def test_custom_key_replaces_default_at_all_three_levels(spark, information_sche
     assert result.targets == (Target("id", TableName("other", "sales", "orders"), Mode.FULL),)
     assert not result.events
     assert not result.failures
+
+
+def test_skips_lakeflow_internals_but_tracks_similarly_named_tables(spark, information_schema):
+    user_tables = {
+        "event_log_orders",
+        f"event_log_{PIPELINE_ID}_archive",
+        "__materialization_custom",
+        "__materialization_mat_sales_1",
+    }
+    tables = Mock()
+    tables.list.return_value = [SimpleNamespace(name=name, table_id=name) for name in user_tables]
+    result = discover_targets(
+        spark,
+        Destination("main", "history"),
+        tables=tables,
+        information_schema=information_schema,
+        run_id="r1",
+        detected_at=NOW,
+        tracking_tag_name="track_sales",
+    )
+
+    assert {target.table for target in result.targets} == {
+        TableName("lakeflow", "sales", name) for name in user_tables
+    }
+    assert set(result.failures) == {TableName("lakeflow", "sales", "event_log_missing")}
+    assert not result.events
+    assert [call.kwargs["schema_name"] for call in tables.list.call_args_list] == ["sales"]
 
 
 def test_catalog_exclusions_override_tags_and_skip_events_and_lookups(spark, information_schema):

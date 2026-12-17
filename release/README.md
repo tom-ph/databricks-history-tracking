@@ -66,12 +66,24 @@ Set the application ID, the destination catalog and schema, and the usage policy
 `prod`. Add your address to `notification_emails` to receive an email when the job fails. The
 example leaves the schedule paused, so you can check a manual run first.
 
+To share the job, set [`job_permissions`](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/configuration.md#job_permissions)
+for this target. For example, `[{"group_name": "data-engineers", "level": "CAN_VIEW"}]`
+lets a group view results. A non-empty list must include all direct grants you want
+to keep. With the CLI's direct deployment engine, the default `[]` leaves existing
+grants in place. Review `databricks bundle plan -t <target>` before deploying.
+Runs always use the configured service principal.
+
 Keep credentials out of this file. Keep a copy outside the extracted directory to reuse it
 with the next version.
 
 The
 [configuration reference](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/configuration.md)
 describes every parameter.
+
+If you need a job setting without a bundle parameter, such as a timeout or webhook
+notifications, edit `resources/collector.job.yml` in the extracted ZIP before deploying.
+You can use the prebuilt wheel unchanged. See
+[Customizing the job](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/configuration.md#customizing-the-job).
 
 ## Select the first tables
 
@@ -117,7 +129,10 @@ unless you change the schedule.
 1. Read the release notes for changes to the destination tables.
 2. Pause the schedule and wait for active runs to finish.
 3. Extract the new ZIP into a new directory and repeat [Install the tools](#install-the-tools).
-4. Copy your `variable-overrides.json` and deploy to the same target with the same identity.
+4. Copy your `variable-overrides.json` to the same target directory in the new bundle.
+5. If you customized `resources/collector.job.yml`, reapply your edits to the new file.
+   The old file points to the previous version of the wheel.
+6. [Validate and deploy](#deploy-and-run) to the same target with the same identity.
 
 The collector resumes from its saved checkpoints. Do not uninstall the old version first.
 

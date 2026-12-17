@@ -27,6 +27,7 @@ ALTER TABLE main.staging.orders SET TAGS ('history_tracking' = 'full');
 
 - **Excluded catalogs.** Catalogs listed in [`exclude_catalogs`](configuration.md#exclude_catalogs) are skipped, whatever their tags.
 - **The collector's own tables** in the configured destination, even when tagged.
+- **Lakeflow internal table names.** The collector skips `event_log_<pipeline_id>` and `__materialization_mat_<pipeline_id>_<suffix>` even when tagged `full`. The ID must be a complete UUID with underscores in place of hyphens. This rule also applies to user tables with matching names. Tables such as `event_log_orders` and `__materialization_custom` remain eligible.
 - **Tables the service principal cannot see.** Unity Catalog hides them, so the collector cannot report them as missing.
 - **Tables in other formats.** Only Delta tables are selected.
 

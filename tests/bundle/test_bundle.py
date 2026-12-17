@@ -87,6 +87,7 @@ def test_daily_serverless_job_and_wheel(validate, built_bundle):
     assert job["max_concurrent_runs"] == 1
     assert job["performance_target"] == "STANDARD"
     assert "email_notifications" not in job
+    assert "permissions" not in job
     assert job["run_as"] == {"service_principal_name": PRINCIPAL}
     assert job["schedule"] == {
         "quartz_cron_expression": "0 0 1 * * ?",
@@ -230,6 +231,7 @@ def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
     uv("pip", "install", "--python", ".venv", "--require-hashes", "-r", "requirements.txt")
 
     values = json.loads((tmp_path / "variable-overrides.example.json").read_text())
+    assert values["job_permissions"] == []
     values.update(
         service_principal_application_id=PRINCIPAL,
         destination_catalog="governance",
@@ -237,6 +239,8 @@ def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
         usage_policy_id="example-policy",
     )
     for target in ("dev", "prod"):
+        if target == "prod":
+            values["job_permissions"] = [{"group_name": "operations", "level": "CAN_MANAGE_RUN"}]
         overrides = tmp_path / ".databricks" / "bundle" / target / "variable-overrides.json"
         overrides.parent.mkdir(parents=True, exist_ok=True)
         overrides.write_text(json.dumps(values))
@@ -251,6 +255,10 @@ def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
         assert not config.get("artifacts")
         job = config["resources"]["jobs"]["collector"]
         assert job["schedule"]["pause_status"] == "PAUSED"
+        if target == "dev":
+            assert "permissions" not in job
+        else:
+            assert values["job_permissions"][0] in job["permissions"]
         args = task_args(job)
         assert args.destination_catalog == "governance"
         assert args.fail_on_partial is True
@@ -307,6 +315,38 @@ def test_allow_no_tags_or_policy_when_explicitly_configured(validate):
 
 def test_prod_requires_explicit_policy_by_default(validate):
     validate("prod", error="usage_policy_id is required")
+
+
+def test_job_permissions_keep_deployer_as_owner_and_run_as_unchanged(validate):
+    grants = [
+        {"group_name": "Data Analysts", "level": "CAN_VIEW"},
+        {"user_name": "operator@example.com", "level": "CAN_MANAGE_RUN"},
+        {"service_principal_name": "00000000-0000-0000-0000-000000000002", "level": "CAN_MANAGE"},
+    ]
+    job = validate(job_permissions=grants)
+    expected = [*grants, {"user_name": "test@example.com", "level": "IS_OWNER"}]
+    assert len(job["permissions"]) == len(expected)
+    assert all(grant in job["permissions"] for grant in expected)
+    assert job["run_as"] == {"service_principal_name": PRINCIPAL}
+
+
+@pytest.mark.parametrize(
+    "grants",
+    [
+        {"group_name": "team", "level": "CAN_VIEW"},
+        [{"user_name": "other@example.com", "level": "IS_OWNER"}],
+        [{"group_name": "team", "level": "CAN_RUN"}],
+        [{"level": "CAN_MANAGE"}],
+        [{"group_name": "   ", "level": "CAN_VIEW"}],
+        [{"group_name": "team", "user_name": "a@example.com", "level": "CAN_MANAGE"}],
+        [
+            {"group_name": "team", "level": "CAN_MANAGE"},
+            {"group_name": "team", "level": "CAN_VIEW"},
+        ],
+    ],
+)
+def test_reject_invalid_job_permissions_before_deployment(validate, grants):
+    validate(job_permissions=grants, error="job_permissions")
 
 
 def test_reject_invalid_fail_on_partial_before_deployment(validate):
