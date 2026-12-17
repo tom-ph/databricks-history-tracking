@@ -1,1 +1,0 @@
-Monitor run status, table counts and collection lag in [`collector_runs`](docs/data-model.md#collector_runs). Check [`collector_events`](docs/operations.md#gaps-and-invalid-tags) for gaps in history, version regressions and invalid tags.

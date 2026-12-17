@@ -1,1 +1,0 @@
-For each table, the collector saves all available history on the first read, then [resumes from its checkpoint](docs/how-it-works.md#interrupted-runs). Matching commits by `(table_id, version)` prevents duplicates on retry.
