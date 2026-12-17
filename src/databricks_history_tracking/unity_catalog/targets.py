@@ -97,6 +97,9 @@ def _tagged_tables(
     def relation(name: str) -> str:
         return TableName(catalog, schema, name).quoted
 
+    # Lakeflow exposes hidden tables in information_schema that the UC listing can omit.
+    # Match the full pipeline UUID so user tables such as event_log_orders remain eligible.
+    pipeline_id = "[0-9a-f]{8}(?:_[0-9a-f]{4}){3}_[0-9a-f]{12}"
     statement = f"""
         SELECT t.table_catalog AS table_catalog, t.table_schema AS table_schema,
                t.table_name AS table_name,
@@ -114,6 +117,8 @@ def _tagged_tables(
          AND tt.table_name = t.table_name AND tt.tag_name = {tag}
         WHERE t.data_source_format = 'DELTA'
           {catalog_filter}
+          AND t.table_name NOT RLIKE '(?i)^event_log_{pipeline_id}$'
+          AND t.table_name NOT RLIKE '(?i)^__materialization_mat_{pipeline_id}_.+$'
           AND (ct.tag_name IS NOT NULL OR st.tag_name IS NOT NULL OR tt.tag_name IS NOT NULL)
     """
     for row in spark.sql(statement).toLocalIterator():

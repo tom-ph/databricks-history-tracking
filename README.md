@@ -16,7 +16,7 @@
 
 The [deployment ZIP](https://github.com/tom-ph/databricks-history-tracking/releases) contains a self-contained Databricks bundle with the prebuilt collector, the job definition and an example configuration. You can deploy it without cloning the repository, building a wheel or writing a notebook.
 
-Use the [bundle configuration](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/configuration.md) to set the service principal, job tags, schedule and time zone. You can also select a serverless usage policy for cost attribution and customize the Unity Catalog tag used to select tables.
+Use the [bundle configuration](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/configuration.md) to set the service principal, job permissions, job tags, schedule and time zone. You can also select a serverless usage policy for cost attribution and customize the Unity Catalog tag used to select tables.
 
 1. **Deploy the bundle.** It creates one serverless job in your Databricks workspace.
 2. **Run the job.** On its first run, the job creates [four Delta tables](https://github.com/tom-ph/databricks-history-tracking/blob/main/docs/data-model.md) in your existing destination schema and collects all available history for the selected tables.

@@ -36,6 +36,10 @@ sync:
 variables:
   service_principal_application_id:
     description: Application ID of the collector's run-as service principal.
+  job_permissions:
+    description: Job access for groups, users and service principals.
+    type: complex
+    default: []
   destination_catalog:
     description: Unity Catalog catalog for the four destination tables.
   destination_schema:

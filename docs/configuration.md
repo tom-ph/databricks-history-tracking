@@ -10,7 +10,7 @@ This page lists every parameter of the collector bundle. Only three are required
 - [Performance](#performance)
 - [Tags and billing](#tags-and-billing)
 - [Targets](#targets)
-- [Fixed job settings](#fixed-job-settings)
+- [Customizing the job](#customizing-the-job)
 - [Complete example](#complete-example)
 
 ## Set parameters
@@ -33,7 +33,7 @@ Changes take effect at the next `databricks bundle deploy`. If a parameter is se
 4. The value set by the target in [databricks.yml](../databricks.yml)
 5. The default
 
-Set `exclude_catalogs`, `notification_emails` and `job_tags` in the file. They are lists or maps, which the flag and environment variable do not support.
+Set `job_permissions`, `exclude_catalogs`, `notification_emails` and `job_tags` in the file. They are lists or maps, which the flag and environment variable do not support.
 
 > **Check the spelling of parameter names.** The CLI ignores unknown names in `variable-overrides.json` without a warning, even with `--strict`. To see the values in use, run `databricks bundle validate --strict -t <target> -o json` and look under `variables`.
 
@@ -42,6 +42,7 @@ Set `exclude_catalogs`, `notification_emails` and `job_tags` in the file. They a
 | Parameter | Default | Purpose |
 |---|---|---|
 | [`service_principal_application_id`](#service_principal_application_id) | **Required** | Identity that runs the job |
+| [`job_permissions`](#job_permissions) | `[]` | Who can view, run or manage the collector job |
 | [`destination_catalog`](#destination_catalog) | **Required** | Catalog of the four collector tables |
 | [`destination_schema`](#destination_schema) | **Required** | Schema of the four collector tables |
 | [`tracking_tag_name`](#tracking_tag_name) | `history_tracking` | Tag that selects the tables to track |
@@ -68,6 +69,34 @@ Set `exclude_catalogs`, `notification_emails` and `job_tags` in the file. They a
 The service principal must already exist. The bundle does not create it. The identity that deploys the bundle needs the Service Principal User role on it. See the [installation guide](../release/README.md#prepare-the-workspace) for the Unity Catalog permissions.
 
 If you change it later, grant the new service principal `SELECT` and `MODIFY` on the existing collector tables.
+
+### `job_permissions`
+
+Set [job access](https://docs.databricks.com/aws/en/jobs/privileges) separately for each target. Prefer groups so you can change membership without redeploying.
+
+```json
+{
+  "job_permissions": [
+    {"group_name": "data-engineers", "level": "CAN_VIEW"},
+    {"group_name": "data-operations", "level": "CAN_MANAGE_RUN"},
+    {"group_name": "data-platform-admins", "level": "CAN_MANAGE"}
+  ]
+}
+```
+
+List each principal once. Each entry needs a `level` and exactly one of `group_name` (group name), `user_name` (workspace username) or `service_principal_name` (application ID).
+
+| Level | Access |
+|---|---|
+| `CAN_VIEW` | View the job and its run history and results |
+| `CAN_MANAGE_RUN` | Also start and cancel runs, including runs with different parameters |
+| `CAN_MANAGE` | Also manage job settings and permissions and delete the job |
+
+The deployer owns the job. The bundle rejects explicit `IS_OWNER` grants. Job permissions leave Unity Catalog privileges unchanged. **Runs use the configured service principal's privileges, whoever starts them.** Grant run and management access only to trusted principals.
+
+A non-empty list replaces the job's direct grants when applied. Include every grant you want to keep. Review `databricks bundle plan -t <target>` before deploying.
+
+**Clearing the list does not revoke access.** With the [direct deployment engine in CLI 1.17.0](https://github.com/databricks/cli/pull/6647), omitting `job_permissions` or setting it to `[]` (the default) stops the bundle from managing permissions and leaves existing grants in place. To revoke the last grant, deploy the empty list and then use the [Permissions API](https://docs.databricks.com/api/workspace/jobs/setpermissions) to keep only the job owner.
 
 ### `destination_catalog`
 
@@ -226,9 +255,15 @@ There are no other differences between the two. Without `-t`, the CLI uses `dev`
 
 Always deploy a target with the same identity. By default, the CLI stores the deployment under the workspace folder of that identity, so a different one would create a second job.
 
-## Fixed job settings
+## Customizing the job
 
-These settings are part of the [job definition](../resources/collector.job.yml) and have no parameter.
+If the bundle has no parameter for a [Databricks job setting](https://docs.databricks.com/aws/en/dev-tools/bundles/resources#job), edit [`resources/collector.job.yml`](../resources/collector.job.yml) in the extracted ZIP before deploying. You can use the prebuilt wheel unchanged.
+
+For example, to limit each run to one hour, add `timeout_seconds: 3600` directly under `resources.jobs.collector`, at the same indentation as `max_concurrent_runs`. Both `dev` and `prod` use this file.
+
+Use `variable-overrides.json` for `job_permissions`, `job_tags` and `usage_policy_id`. The [Python mutator](../resources/cost_tags.py) sets these fields from bundle variables during deployment and overwrites any values you put in the job YAML.
+
+The job definition also includes these settings without bundle parameters.
 
 | Setting | Value |
 |---|---|
@@ -236,11 +271,16 @@ These settings are part of the [job definition](../resources/collector.job.yml) 
 | Serverless environment version | `6` |
 | Concurrent runs | 1 |
 
+Keep a record of your edits and reapply them to the new job definition when you [upgrade](../release/README.md#upgrade).
+
 ## Complete example
 
 ```json
 {
   "service_principal_application_id": "<application-id>",
+  "job_permissions": [
+    {"group_name": "data-operations", "level": "CAN_MANAGE_RUN"}
+  ],
   "destination_catalog": "governance",
   "destination_schema": "history",
   "tracking_tag_name": "history_tracking",
