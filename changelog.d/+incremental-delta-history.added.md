@@ -1,1 +1,1 @@
-The collector reads retained Delta history on first use and resumes from each table's checkpoint in `collector_state`. A failed read preserves the last successful version and timestamp while other tables continue to load.
+For each table, the collector saves all available history on the first read, then [resumes from its checkpoint](docs/how-it-works.md#interrupted-runs). Matching commits by `(table_id, version)` prevents duplicates on retry.

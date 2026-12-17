@@ -1,1 +1,1 @@
-Remove a collector deployment with `databricks bundle run -t <target> uninstall`. Saved history and checkpoints stay in place for a later deployment. Use `uninstall_delete_tables` to also delete the four tables after checking their schema version, column names and types, or `uninstall_preview` to preview the default removal.
+Uninstalling the collector [keeps all four destination tables](docs/operations.md#uninstall) by default. You can redeploy and resume from the saved checkpoints.

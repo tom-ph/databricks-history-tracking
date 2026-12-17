@@ -3,10 +3,13 @@
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
+from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
 
@@ -143,15 +146,60 @@ entry.load()(['--help'])
     )
 
 
-def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
+def test_release_distributions_and_checksums(built_bundle):
     dist = built_bundle
     [wheel] = dist.glob("*.whl")
+    [sdist] = dist.glob("*.tar.gz")
     [bundle] = dist.glob("*.zip")
+    sbom = dist / "sbom.cdx.json"
     version = wheel.name.split("-")[1]
+    package = f"databricks_history_tracking-{version}"
+    assert wheel.name == f"{package}-py3-none-any.whl"
+    assert sdist.name == f"{package}.tar.gz"
     assert bundle.name == f"databricks-history-tracking-{version}-bundle.zip"
     assert (dist / "SHA256SUMS").read_text().splitlines() == [
-        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}" for path in (wheel, bundle)
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}"
+        for path in (wheel, sdist, bundle, sbom)
     ]
+    with tarfile.open(sdist) as sources, ZipFile(wheel) as binary:
+        files = {name.removeprefix(f"{package}/") for name in sources.getnames()}
+        expected = {"pyproject.toml", "README.md", "LICENSE", "PKG-INFO"}
+        expected.update(
+            path.relative_to(ROOT).as_posix()
+            for path in (ROOT / "src/databricks_history_tracking").rglob("*.py")
+        )
+        assert files - {".gitignore"} == expected
+        for metadata in (
+            sources.extractfile(f"{package}/PKG-INFO").read(),
+            binary.read(f"{package}.dist-info/METADATA"),
+        ):
+            info = BytesParser().parsebytes(metadata)
+            assert info["Name"] == "databricks-history-tracking"
+            assert info["Version"] == version
+            assert info["Requires-Dist"] is None
+            assert info["License-Expression"] == "Apache-2.0"
+
+
+def test_sbom_matches_deployment_requirements(built_bundle):
+    [bundle] = built_bundle.glob("*.zip")
+    [wheel] = built_bundle.glob("*.whl")
+    with ZipFile(bundle) as archive:
+        requirements = archive.read("requirements.txt").decode()
+    sbom = json.loads((built_bundle / "sbom.cdx.json").read_text(encoding="utf-8"))
+    assert (sbom["bomFormat"], sbom["specVersion"]) == ("CycloneDX", "1.5")
+    root = sbom["metadata"]["component"]
+    assert root["name"] == "databricks-history-tracking"
+    assert root["version"] == wheel.name.split("-")[1]
+    pins = set(re.findall(r"^([\w.-]+)==([^\s;]+)", requirements, re.MULTILINE))
+    assert {name for name, _ in pins} == {"databricks-bundles"}
+    assert {(c["name"], c["version"]) for c in sbom["components"]} == pins
+    graph = {node["ref"]: node.get("dependsOn", []) for node in sbom["dependencies"]}
+    assert set(graph[root["bom-ref"]]) == {c["bom-ref"] for c in sbom["components"]}
+
+
+def test_prebuilt_bundle_installs_and_resolves(built_bundle, cli_env, tmp_path):
+    [wheel] = built_bundle.glob("*.whl")
+    [bundle] = built_bundle.glob("*.zip")
     with ZipFile(bundle) as archive:
         assert set(archive.namelist()) == {
             ".python-version",

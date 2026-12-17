@@ -46,19 +46,28 @@ To run the uninstall script directly, use `uv run --no-sync python scripts/unins
 
 ## Build the deployment ZIP
 
+Use uv 0.13.12 or later for this step. The release build uses uv's preview support for build dependency hashes and CycloneDX export.
+
 ```bash
 uv run --no-sync python scripts/build_bundle.py
+uv run --locked --isolated --only-group release twine check --strict dist/release/*.whl dist/release/*.tar.gz
 ```
 
-The files are written to `dist/release/`, with the version in `pyproject.toml`.
+The build takes the version from `pyproject.toml`, builds the source distribution and then builds one wheel from it. Both isolated builds use the versions and hashes from the `build` group in `uv.lock`. When upgrading Hatchling, update the pins in `build-system` and the `build` group together and run `uv lock`.
+
+The files are written to `dist/release/`.
 
 | File | Contents |
 |---|---|
 | `databricks-history-tracking-<version>-bundle.zip` | Bundle configuration, wheel, pinned requirements, uninstall script, example configuration, installation guide and license |
 | `databricks_history_tracking-<version>-py3-none-any.whl` | The same wheel as in the ZIP |
-| `SHA256SUMS` | Digests of the ZIP and the wheel |
+| `databricks_history_tracking-<version>.tar.gz` | Python source distribution |
+| `sbom.cdx.json` | CycloneDX 1.5 software bill of materials for the deployment ZIP |
+| `SHA256SUMS` | SHA-256 digests of the other four files |
 
 The ZIP always deploys the wheel it contains. Use the same ZIP in every environment.
+
+The SBOM lists the collector and the Python dependencies installed by the ZIP's `requirements.txt` (the `deploy` group). The wheel declares no runtime dependencies. Databricks provides Spark, Delta Lake and the Databricks SDK. The SBOM excludes those platform components and the tools used for builds, validation and tests.
 
 On pushes to `main`, CI attaches the tested files to its run as `databricks-history-tracking-<commit-sha>`.
 
@@ -99,6 +108,8 @@ uv run towncrier build --draft --version 0.1.0
 
 ## Release
 
+The [Trusted Publisher](https://docs.pypi.org/trusted-publishers/using-a-publisher/) for `databricks-history-tracking` must match `tom-ph/databricks-history-tracking`, workflow `release.yml` and GitHub environment `pypi`. The environment must allow release tags. No PyPI API token is needed.
+
 Replace `0.1.0` with the version to release.
 
 1. Update the version and generate the changelog. This deletes the fragments.
@@ -109,12 +120,23 @@ Replace `0.1.0` with the version to release.
    ```
 
 2. Review and commit `pyproject.toml`, `uv.lock`, `CHANGELOG.md` and the deleted fragments.
-3. Push the commit to `main` and wait for CI to pass.
-4. Tag that commit.
+3. Merge the release PR into `main` and wait for CI on the resulting commit. Download its artifact and try the deployment ZIP in a test workspace.
+4. Tag that exact commit when ready to publish. **Pushing the tag starts publication.**
 
    ```bash
    git tag v0.1.0 <commit-sha>
    git push origin v0.1.0
    ```
 
-The [release workflow](../.github/workflows/release.yml) checks the tag against the version and the changelog, takes the files CI built for that commit and publishes them on GitHub Releases. If those files have expired, run CI again for the commit and then the release workflow.
+The [release workflow](../.github/workflows/release.yml) runs only for new `vX.Y.Z` tags. It checks the version and Towncrier notes, requires a successful push build on `main` for the same commit, verifies the filenames and checksums, and creates a GitHub draft with the five tested files.
+
+GitHub attests the provenance of the release files and binds the SBOM to the deployment ZIP. After any required `pypi` environment approval, a separate job publishes the wheel and source distribution with [PEP 740 attestations](https://docs.pypi.org/attestations/producing-attestations/) using OIDC. The workflow compares the PyPI and draft hashes to the tested files and checks the tag again before making the GitHub release public.
+
+If publication stops, use **Re-run failed jobs** on the same tag. The workflow can resume with an identical draft and skip files already on PyPI. A mismatch blocks the GitHub release. Investigate it before retrying. If CI files expire before a draft exists, rerun the original `main` CI build for that commit first.
+
+To check a downloaded release with the GitHub CLI, run these commands in the directory containing all five files.
+
+```bash
+gh attestation verify SHA256SUMS --repo tom-ph/databricks-history-tracking
+sha256sum --check SHA256SUMS
+```

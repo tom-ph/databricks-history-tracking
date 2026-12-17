@@ -11,6 +11,8 @@ The first run creates four Delta tables in the destination schema.
 
 The definitions live in [schema.py](../src/databricks_history_tracking/core/schema.py).
 
+**Time zones.** Databricks stores all [`TIMESTAMP`](https://docs.databricks.com/aws/en/sql/language-manual/data-types/timestamp-type) values in UTC and displays them in the SQL session's time zone. To view them in UTC, run `SET TIME ZONE 'UTC'` before your query. The bundle's [`timezone_id`](configuration.md#timezone_id) only controls the job schedule.
+
 ## `table_commits`
 
 The key is `(table_id, version)`, so repeating a run does not create duplicates.

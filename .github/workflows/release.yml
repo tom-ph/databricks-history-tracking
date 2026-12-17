@@ -4,20 +4,28 @@ name: Release
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
-permissions:
-  actions: read
-  checks: read
-  contents: write
+permissions: {}
+
+env:
+  GH_REPO: ${{ github.repository }}
 
 concurrency:
   group: release-${{ github.ref }}
 
 jobs:
-  publish:
-    name: Publish the tested main build
-    if: github.event.deleted == false
+  prepare:
+    name: Verify the tested main build and draft the release
+    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    permissions:
+      actions: read
+      checks: read
+      contents: write
+    outputs:
+      commit: ${{ steps.ci.outputs.commit }}
+      manifest: ${{ steps.verify.outputs.manifest }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -45,10 +53,12 @@ jobs:
           print(re.sub(r"\]\((?=[\w./-]+\.md[)#])", f"]({base}", notes))
           PY
       - name: Download the CI artifact for this commit
+        id: ci
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           commit=$(git rev-parse HEAD)
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
           run_id=$(gh run list --workflow ci.yml --branch main --event push --commit "$commit" \
             --limit 1 --json databaseId --jq '.[0].databaseId // empty')
           if [[ -z "$run_id" ]]; then
@@ -57,7 +67,8 @@ jobs:
           fi
           gh run watch "$run_id" --exit-status --compact --interval 15
           gh run download "$run_id" --name "databricks-history-tracking-$commit" --dir "$RUNNER_TEMP/assets"
-      - name: Verify the assets and publish the GitHub release
+      - name: Verify the assets and create or resume the draft
+        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -65,13 +76,116 @@ jobs:
           tag="$GITHUB_REF_NAME"
           version="${tag#v}"
           wheel="databricks_history_tracking-$version-py3-none-any.whl"
+          sdist="databricks_history_tracking-$version.tar.gz"
           bundle="databricks-history-tracking-$version-bundle.zip"
           if [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" != "$(git rev-parse HEAD)" ]]; then
             echo "Tag $tag no longer points to the checked commit." >&2
             exit 1
           fi
           cd "$RUNNER_TEMP/assets"
-          printf '%s\n' "$wheel" "$bundle" | diff -u <(cut -c67- SHA256SUMS) -
+          sha256sum "$wheel" "$sdist" "$bundle" sbom.cdx.json | diff -u SHA256SUMS -
+          printf '%s\n' "$wheel" "$sdist" "$bundle" sbom.cdx.json SHA256SUMS | sort \
+            | diff -u - <(find . -mindepth 1 -printf '%P\n' | sort)
+          echo "manifest=$(sha256sum SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            [[ "$draft" == true ]] || { echo "Release already published" >&2; exit 1; }
+            gh release download "$tag" --dir "$RUNNER_TEMP/draft"
+            diff -qr . "$RUNNER_TEMP/draft"
+          else
+            gh release create "$tag" --verify-tag --draft --title "$tag" \
+              --notes-file "$RUNNER_TEMP/notes.md" "$bundle" "$wheel" "$sdist" sbom.cdx.json SHA256SUMS
+          fi
+      - name: Pass the verified files to the signing and publishing jobs
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-release-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/assets
+          if-no-files-found: error
+          compression-level: 0
+
+  attest:
+    name: Attest the release files and deployment SBOM
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: assets
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*
+          create-storage-record: false
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: assets/*-bundle.zip
+          sbom-path: assets/sbom.cdx.json
+          create-storage-record: false
+
+  pypi:
+    name: Publish the wheel and sdist to PyPI
+    needs: [prepare, attest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/databricks-history-tracking/
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          merge-multiple: true
+          path: assets
+      - name: Recheck the tag after environment approval and select only Python distributions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+        run: |
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" == "$COMMIT" ]]
+          mkdir dist
+          mv assets/*.whl assets/*.tar.gz dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          attestations: true
+          # A retry may find one distribution already uploaded. Verify both digests below.
+          skip-existing: true
+
+  github-release:
+    name: Verify PyPI and publish the GitHub release
+    needs: [prepare, pypi]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Match both registries to the verified CI build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.prepare.outputs.commit }}
+          MANIFEST: ${{ needs.prepare.outputs.manifest }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]
+          gh release download "$tag" --dir assets
+          cd assets
+          echo "$MANIFEST  SHA256SUMS" | sha256sum --check --strict
           sha256sum --check --strict SHA256SUMS
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" \
-            --notes-file "$RUNNER_TEMP/notes.md" "$bundle" "$wheel" SHA256SUMS
+          [[ "$(find . -mindepth 1 | wc -l)" == 5 ]]
+          curl --fail --silent --show-error --retry 4 --retry-all-errors \
+            "https://pypi.org/pypi/databricks-history-tracking/${tag#v}/json" \
+            | jq -r '.urls[] | "\(.digests.sha256)  \(.filename)"' | sort \
+            | diff -u <(grep -E '\.(whl|tar\.gz)$' SHA256SUMS | sort) -
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" == "$COMMIT" ]]
+          gh release edit "$tag" --draft=false
